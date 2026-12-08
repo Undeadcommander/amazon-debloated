@@ -70,12 +70,16 @@ test('the worker answers only top-level Bare pages listed in the manifest bridge
     { ...bare, url: 'https://another.example/amazon-debloated/' },
     { ...bare, url: 'https://undeadcommander.github.io/another-app/' },
     { ...bare, url: 'http://127.0.0.1:3000/' },
+    { ...bare, url: 'https://preview-branch.bare-shop.pages.dev/' },
+    { ...bare, url: 'https://bare-shop.pages.dev.evil.example/' },
+    { ...bare, url: 'http://bare-shop.pages.dev/' },
     { ...bare, origin: 'https://another.example' },
     { ...bare, frameId: 1 },
     { ...bare, id: 'another-extension' },
     { ...bare, tab: undefined },
   ]) assert.equal(await helper.send(request('ping'), sender), undefined);
   assert.deepEqual(await helper.send(request('ping'), bare), { ok: true, data: { ready: true, version: manifest.version } });
+  assert.deepEqual(await helper.send(request('ping'), { ...bare, url: 'https://bare-shop.pages.dev/#/search?q=lamp' }), { ok: true, data: { ready: true, version: manifest.version } });
   for (const bad of [[], [{ id: 'sample-1', quantity: 1 }], [{ id: 'B012345678', quantity: 0 }], [items[0], items[0]]]) {
     assert.deepEqual(await helper.send(request('cart:open', { items: bad }), bare), { ok: false, error: 'bad-request' });
   }

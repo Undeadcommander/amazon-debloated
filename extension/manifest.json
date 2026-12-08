@@ -23,6 +23,7 @@
   "content_scripts": [
     {
       "matches": [
+        "https://bare-shop.pages.dev/*",
         "https://undeadcommander.github.io/amazon-debloated/*"
       ],
       "js": [

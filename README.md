@@ -62,7 +62,7 @@ Tests cover the parsers (against trimmed snapshots of live Amazon pages), the ex
 
 `public/` is the whole site. `npm run package:extension` builds `public/bare-cart-helper.zip` from `extension/`.
 
-- **Cloudflare Pages** (target): serve `public/` at the root of a `*.pages.dev` project. `public/_headers` sets CSP (including `frame-ancestors 'none'`), `nosniff`, `no-referrer`, and related headers at the edge. Add the exact `https://<project>.pages.dev/*` origin to the `bridge.js` content-script `matches` in `extension/manifest.json`; that list is the extension's only allowlist of Bare origins.
+- **Cloudflare Pages** (https://bare-shop.pages.dev): connected to this GitHub repo; every push to `main` runs `npm ci && npm run check && npm test && npm run package:extension` and publishes `public/` (branches get preview URLs). Node is pinned by `.node-version`. `public/_headers` sets CSP (including `frame-ancestors 'none'`), `nosniff`, `no-referrer`, and related headers at the edge. The `bridge.js` content-script `matches` in `extension/manifest.json` (exact origins, no wildcards) is the extension's only allowlist of Bare origins, so preview URLs cannot drive the extension.
 - **GitHub Pages** (current): `.github/workflows/pages.yml` runs checks and tests, packages the extension, and publishes `public/` from `main`.
 
 `server.mjs` applies the same `_headers` rules locally.
