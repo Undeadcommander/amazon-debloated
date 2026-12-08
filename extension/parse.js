@@ -206,6 +206,47 @@
     return rows.filter(([label]) => !/customer reviews|best sellers rank/i.test(label));
   }
 
+  function isSubscribeNode(node) {
+    return Boolean(node?.closest?.('[id*="sns" i], [id*="subscribe" i], [data-feature-name*="sns" i], [data-csa-c-slot-id*="sns" i]'));
+  }
+
+  function productCoupon(doc) {
+    const roots = ['#promoPriceBlockMessage_feature_div', '#apex_desktop', '#corePriceDisplay_desktop_feature_div', '#desktop_buybox', '#buybox'];
+    const leaf = 'span[id^="couponText"]:not(.aok-hidden), label[id^="couponText"]:not(.aok-hidden), .couponLabelText:not(.aok-hidden), span[id^="donepctch"]:not(.aok-hidden)';
+    for (const rootSel of roots) {
+      for (const container of doc.querySelectorAll(rootSel)) {
+        if (isSubscribeNode(container) || container.closest('.aok-hidden')) continue;
+        for (const node of container.querySelectorAll(leaf)) {
+          if (isSubscribeNode(node) || node.closest('.aok-hidden')) continue;
+          const raw = text(node)
+            .replace(/(?:\s*\.\s*)?(?:Shop items\s*\|\s*)?Terms\.?$/i, '')
+            .replace(/^Coupon:\s*/i, '')
+            .trim();
+          if (!raw || /subscribe\s*(?:&|and)\s*save/i.test(raw)) continue;
+          if (!/(?:coupon|save|apply|\$|%)/i.test(raw)) continue;
+          return clip(raw, 80);
+        }
+      }
+    }
+    return null;
+  }
+
+  function isOneTimeBuyable(doc) {
+    for (const button of doc.querySelectorAll('#add-to-cart-button, input[name="submit.add-to-cart"]')) {
+      if (button.disabled || button.getAttribute('name') !== 'submit.add-to-cart') continue;
+      if (isSubscribeNode(button)) continue;
+      const form = button.form;
+      if (form) {
+        if (isSubscribeNode(form)) continue;
+        const isSns = form.querySelector('input[name="isSNS"]')?.value;
+        const delivery = form.querySelector('input[name="deliveryOption"]:checked, input[type="hidden"][name="deliveryOption"]')?.value;
+        if (/^(?:true|1)$/i.test(String(isSns ?? '')) || /^sns$/i.test(String(delivery ?? ''))) continue;
+      }
+      return true;
+    }
+    return false;
+  }
+
   function parseProduct(doc, html, asin) {
     const title = clip(text(doc.querySelector('#productTitle')), 300);
     if (!title) return null;
@@ -239,7 +280,7 @@
     }
     const availabilityNode = doc.querySelector('#availability');
     const availability = clip(first(doc, ['#availability > span', '#availability .a-color-success', '#availability .a-color-price', '#outOfStock .a-color-price']) || text(availabilityNode), 120);
-    const addButton = doc.querySelector('#add-to-cart-button');
+    // One-time buyability is verified via isOneTimeBuyable() to exclude Subscribe & Save forms.
     const offer = name => clip(first(doc, [
       `.offer-display-feature-text[offer-display-feature-name="desktop-${name}-info"] .offer-display-feature-text-message`,
       `.offer-display-feature-text[offer-display-feature-name="desktop-${name}-info"]`,
@@ -248,6 +289,7 @@
     return {
       asin, title, brand,
       price, listPrice,
+      coupon: productCoupon(doc),
       rating: rating(doc.querySelector('#acrPopover')?.getAttribute('title') || text(doc.querySelector('#acrPopover .a-icon-alt'))),
       reviews: count(text(doc.querySelector('#acrCustomerReviewText'))),
       images: productImages(doc, html),
@@ -255,12 +297,38 @@
       details,
       breadcrumbs: [...doc.querySelectorAll('#wayfinding-breadcrumbs_feature_div li a')].map(node => clip(text(node), 60)).filter(Boolean).slice(0, 6),
       availability,
-      buyable: Boolean(addButton && !addButton.disabled && addButton.getAttribute('name') === 'submit.add-to-cart'),
+      buyable: isOneTimeBuyable(doc),
       soldBy: offer('merchant'),
       shipsFrom: offer('fulfiller'),
       variants: productVariants(doc, html),
     };
   }
 
-  root.BareParse = { parseSearch, parseProduct, detectBlock, money, rating, count, imageId, text, SORTS, ASIN, IMAGE_ID };
+  // Product pages are ~2 MB, but everything parseProduct needs sits in the first 60–75%: the buy box,
+  // gallery data, overview, twister, bullets, then the detail specs. Customer reviews follow the specs, so
+  // either one marks the end. Returns a check for the growing HTML that says when to stop downloading:
+  // once all three groups have appeared, plus a margin so the last sections close. Pages missing any
+  // group are read to the end, so unusual layouts lose nothing.
+  const PRODUCT_MARKERS = [['id="feature-bullets"', 'id="productFactsDesktopExpander"'], ["'colorImages'"],
+    ['id="detailBullets_feature_div"', 'id="productDetails_techSpec_section_1"', 'id="productDetails_detailBullets_sections1"',
+      'id="customer-reviews_feature_div"']];
+  const PRODUCT_MARGIN = 128 * 1024;
+  function productCutoff() {
+    const found = PRODUCT_MARKERS.map(() => -1);
+    let scanned = 0;
+    return html => {
+      const from = Math.max(0, scanned - 64);
+      scanned = html.length;
+      PRODUCT_MARKERS.forEach((options, i) => {
+        if (found[i] >= 0) return;
+        for (const marker of options) {
+          const at = html.indexOf(marker, from);
+          if (at >= 0) { found[i] = at; return; }
+        }
+      });
+      return found.every(at => at >= 0) && html.length >= Math.max(...found) + PRODUCT_MARGIN;
+    };
+  }
+
+  root.BareParse = { parseSearch, parseProduct, productCutoff, detectBlock, money, rating, count, imageId, text, SORTS, ASIN, IMAGE_ID };
 })(globalThis);

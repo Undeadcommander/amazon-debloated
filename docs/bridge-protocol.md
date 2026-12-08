@@ -31,14 +31,23 @@ Content script → page (exactly one response per request `id`):
 
 | type | payload | data |
 |---|---|---|
-| `ping` | `{}` | `{ ready: true, version: '2.0.0' }` |
+| `ping` | `{}` | `{ ready: true, version: '2.1.0' }` |
 | `suggest` | `{ q }` (1–200 chars) | `{ q, suggestions: string[] }` (≤ 10) |
-| `search` | `{ q, page = 1, sort = '' }` | `SearchResult` |
-| `product` | `{ asin }` | `Product` |
+| `search` | `{ q, page = 1, sort = '', priority? }` | `SearchResult` |
+| `product` | `{ asin, priority? }` | `Product` |
 | `cart:open` | `{ items: [{ id: ASIN, quantity: 1–99 }] }` (1–50, unique) | `{ opened: true }` |
 
 `sort` is one of `''` (relevance), `'price-asc-rank'`, `'price-desc-rank'`, `'review-rank'`, `'date-desc-rank'`
 (Amazon's own sort, so ordering is correct across all pages, not just one page of cards).
+
+### Priority (prefetching)
+
+`search` and `product` accept an optional `priority: 'low'`. A low-priority request is a prefetch: the extension
+answers from its own cache or **fails fast with `busy`** instead of queueing behind or ahead of real requests.
+Omitting `priority` (or passing `'normal'`) means a normal request; other values fail with `bad-request`. The app treats any prefetch error silently:
+no UI, no retry. If the user then opens the page, it asks again normally. The app prefetches only product pages,
+on hover (after 120 ms), press, touch or keyboard focus of a product link, with at most 2 in flight and 12 per minute,
+never when `navigator.connection.saveData` is set, and never when the bridge is not available.
 
 ## DTOs
 
@@ -78,12 +87,22 @@ interface Product {
   buyable: boolean;                 // Amazon offers a standard one-time Add to Cart for this ASIN
   soldBy: string | null;
   shipsFrom: string | null;
+  coupon: string | null;            // ≤ 80, e.g. 'Save 10% with coupon', 'Apply $5 coupon'. Optional: older
+                                    // extensions omit it and the app treats a missing or invalid value as null.
   variants: null | {
     dimensions: string[];           // e.g. ['Color', 'Length', 'Size']
     options: { asin: string; values: string[] }[];   // ≤ 80; values align with dimensions
   };
 }
 ```
+
+## Client-side caching (app only, no protocol change)
+
+The app keeps the already-cleaned DTOs of searches and products in IndexedDB (`bare-cache`, ≤ 300 entries, oldest
+evicted first; in memory when IndexedDB is unavailable). Under 10 minutes old they are used without asking the
+extension; up to 7 days old they are shown immediately and refreshed in the background; older ones are discarded.
+If a background refresh of a product fails, the cached page stays with "Prices may have changed. Amazon confirms
+the price at checkout." Everything is cleared by **Clear cached Amazon data** on `#/diagnostics` and by "Delete all items".
 
 ## Error codes
 
@@ -93,7 +112,7 @@ interface Product {
 | `verify` | Amazon asked this browser to verify (bot check / CAPTCHA) | "Open Amazon once, then try again" — link to `https://www.amazon.com/`. **Never** try to solve it. |
 | `signin` | Amazon redirected to sign-in | "Sign in on Amazon, then try again" |
 | `permission` | the browser has not granted (or the user revoked) Bare Bridge's amazon.com host access — mainly Firefox | "Allow Bare Bridge on amazon.com from the extensions menu, then try again" |
-| `busy` | rate limiter / circuit breaker open | show cached data if any; "Amazon is busy, try again in a minute" |
+| `busy` | rate limiter / circuit breaker open, or a `priority: 'low'` request that could not be answered from cache | show cached data if any; "Amazon is busy, try again in a minute" (silent for prefetches) |
 | `not-found` | 404 / no such product | "This product is no longer on Amazon" |
 | `unavailable` | network failure, 5xx, or parse failure | "Couldn't reach Amazon" + Open on Amazon link |
 | `bad-request` | payload failed validation | programming error |

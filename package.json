@@ -10,8 +10,8 @@
   "scripts": {
     "start": "node server.mjs",
     "dev": "node --watch server.mjs",
-    "test": "node --test",
-    "check": "node --check server.mjs && node --check scripts/package-extension.mjs && node --check public/app.js && node --check public/core.js && node --check public/bridge.js && node --check public/theme.js && node --check extension/worker.js && node --check extension/amazon.js && node --check extension/parse.js && node --check extension/amazon-data.js && node --check extension/bridge.js && node --check extension/offscreen.js",
+    "test": "node --test test/*.test.mjs",
+    "check": "node --check server.mjs && node --check scripts/package-extension.mjs && node --check public/app.js && node --check public/core.js && node --check public/cache.js && node --check public/diagnostics.js && node --check public/bridge.js && node --check public/theme.js && node --check extension/worker.js && node --check extension/amazon.js && node --check extension/parse.js && node --check extension/amazon-data.js && node --check extension/bridge.js && node --check extension/offscreen.js",
     "package:extension": "node scripts/package-extension.mjs",
     "dev:extension": "node scripts/package-extension.mjs --dev"
   },

@@ -4,6 +4,9 @@ import { readFile } from 'node:fs/promises';
 import { JSDOM } from 'jsdom';
 import * as core from '../public/core.js';
 import { createBridge } from '../public/bridge.js';
+import * as cacheModule from '../public/cache.js';
+import * as diagnosticsModule from '../public/diagnostics.js';
+import { fakeIDB } from './fixtures/fake-idb.mjs';
 
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 const IMG = '71k0d1eTetL';
@@ -12,7 +15,7 @@ const IMG = '71k0d1eTetL';
  * Boots the real index.html + app.js in jsdom. Pass `bridge` ({ search, product, suggest, 'cart:open' } handlers) to
  * simulate the Bare Bridge extension; handlers may throw a protocol error code string.
  */
-async function boot(savedState, { bridge } = {}) {
+async function boot(savedState, { bridge, idb, now } = {}) {
   const html = await readFile(new URL('../public/index.html', import.meta.url), 'utf8');
   const dom = new JSDOM(html, { url: 'http://localhost:3000/', runScripts: 'outside-only', pretendToBeVisual: true });
   const w = dom.window;
@@ -33,11 +36,17 @@ async function boot(savedState, { bridge } = {}) {
       ).then(result => w.dispatchEvent(new w.MessageEvent('message', { data: { channel: 'bare-bridge', direction: 'response', id: m.id, ...result }, origin: w.location.origin, source: w })));
     });
   }
-  w.__core = core;
+  // Modules are loaded in the Node realm, so a fake clock and fake IndexedDB are injected through thin wrappers.
+  if (now) w.Date.now = now;
+  w.__core = now ? { ...core, createCache: (max, ttl) => core.createCache(max, ttl, now) } : core;
+  w.__cache = { ...cacheModule, createStore: options => cacheModule.createStore({ ...options, ...(idb && { idb }), ...(now && { now }) }) };
+  w.__diagnostics = diagnosticsModule;
   w.__bridge = { createBridge: win => createBridge(win, { pingTimeout: 40 }) };
   const source = (await readFile(new URL('../public/app.js', import.meta.url), 'utf8'))
     .replace(/^import \{([^}]+)\} from '.\/core.js';/m, 'const {$1} = window.__core;')
-    .replace(/^import \{([^}]+)\} from '.\/bridge.js';/m, 'const {$1} = window.__bridge;');
+    .replace(/^import \{([^}]+)\} from '.\/bridge.js';/m, 'const {$1} = window.__bridge;')
+    .replace(/^import \{([^}]+)\} from '.\/cache.js';/m, 'const {$1} = window.__cache;')
+    .replace(/^import \{([^}]+)\} from '.\/diagnostics.js';/m, 'const {$1} = window.__diagnostics;');
   w.eval(source);
   const q = selector => w.document.querySelector(selector);
   const qa = selector => [...w.document.querySelectorAll(selector)];
@@ -668,4 +677,328 @@ test('Content-Security-Policy is declared and the app never emits inline styles 
     audit(hash);
   }
   app.click('[data-action="about"]'); audit('about');
+});
+
+// ---- Phase 2: persistent cache, prefetch, coupon, diagnostics ----
+const MINUTE = 60 * 1000;
+const makeClock = () => { const clock = { t: 1_700_000_000_000, now: () => clock.t }; return clock; };
+const gated = () => { let release; const gate = new Promise(resolve => { release = resolve; }); return { gate, release }; };
+const manyItems = n => Array.from({ length: n }, (_, i) => item(1, { asin: `B0000000${String(i + 1).padStart(2, '0')}`, title: `Item ${i + 1}` }));
+const dtoFor = asin => productDto({ asin, variants: null });
+const hover = (app, selector, type) => app.q(selector).dispatchEvent(new app.w.Event(type, { bubbles: type !== 'pointerenter' && type !== 'pointerleave' }));
+const productRequests = app => app.requests.filter(r => r.type === 'product');
+
+test('a stale product from the persistent cache paints at once, refreshes quietly, and re-renders when the price changed', async t => {
+  const idb = fakeIDB(), clock = makeClock();
+  const first = await boot(null, { idb, now: clock.now, bridge: { product: async () => productDto() } });
+  await first.navigate('/product/B000000001');
+  await first.until(() => first.q('.bullets'), 'first load');
+  first.dom.window.close();
+
+  clock.t += 11 * MINUTE;
+  const { gate, release } = gated();
+  const app = await boot(null, { idb, now: clock.now, bridge: { product: async () => { await gate; return productDto({ price: 9.99, coupon: 'Save 10% with coupon' }); } } });
+  t.after(() => app.dom.window.close());
+  await app.settle();
+  await app.navigate('/product/B000000001');
+  await app.until(() => app.q('.bullets'), 'stale page');
+  assert.match(app.q('.price').textContent, /\$12\.50/, 'the cached price stays visible');
+  assert.equal(app.q('#sync').textContent, 'Checking for updates…');
+  assert.equal(app.q('#sync').getAttribute('role'), 'status');
+  assert.equal(app.q('.coupon'), null);
+  assert.equal(app.q('.status'), null, 'no loading banner, so nothing jumps');
+  const button = app.q('[data-action="add-cart"]');
+  button.focus();
+  release();
+  await app.until(() => /9\.99/.test(app.q('.price').textContent), 're-render');
+  assert.equal(app.q('#sync').textContent, 'Updated just now');
+  assert.equal(app.q('.coupon').textContent, 'Save 10% with coupon');
+  assert.equal(app.w.document.activeElement.dataset.action, 'add-cart', 'a background refresh keeps keyboard focus');
+  assert.equal(productRequests(app).length, 1);
+});
+
+test('a stale refresh with identical data leaves the page alone, and a fresh entry needs no request', async t => {
+  const clock = makeClock();
+  const app = await boot(null, { now: clock.now, bridge: { product: async () => productDto() } });
+  t.after(() => app.dom.window.close());
+  await app.settle();
+  await app.navigate('/product/B000000001');
+  await app.until(() => app.q('.bullets'), 'load');
+  await app.navigate('/');
+  clock.t += 5 * MINUTE;
+  await app.navigate('/product/B000000001');
+  assert.equal(productRequests(app).length, 1, 'fresh for ten minutes');
+  assert.equal(app.q('#sync').textContent, '');
+  await app.navigate('/');
+  clock.t += 6 * MINUTE;
+  await app.navigate('/product/B000000001');
+  const heading = app.q('h1');
+  heading.dataset.mark = 'same node';
+  await app.until(() => app.q('#sync').textContent === 'Updated just now', 'quiet refresh');
+  assert.equal(app.q('h1').dataset.mark, 'same node', 'identical data is not re-rendered');
+  assert.equal(productRequests(app).length, 2);
+});
+
+test('a refresh that lands after the user left is dropped without touching the new page', async t => {
+  const idb = fakeIDB(), clock = makeClock();
+  const first = await boot(null, { idb, now: clock.now, bridge: { product: async () => productDto() } });
+  await first.navigate('/product/B000000001');
+  await first.until(() => first.q('.bullets'), 'first load');
+  first.dom.window.close();
+  clock.t += 30 * MINUTE;
+  const { gate, release } = gated();
+  const app = await boot(null, { idb, now: clock.now, bridge: { product: async () => { await gate; return productDto({ title: 'Changed title' }); } } });
+  t.after(() => app.dom.window.close());
+  await app.settle();
+  await app.navigate('/product/B000000001');
+  await app.until(() => app.q('.bullets'), 'stale page');
+  await app.navigate('/lists');
+  release();
+  await wait(60);
+  assert.equal(app.q('h1').textContent, 'Your lists.');
+  assert.doesNotMatch(app.q('main').textContent, /Changed title/);
+});
+
+test('when a stale product cannot refresh, the cached page stays with a calm price warning', async t => {
+  const idb = fakeIDB(), clock = makeClock();
+  const first = await boot(null, { idb, now: clock.now, bridge: { product: async () => productDto() } });
+  await first.navigate('/product/B000000001');
+  await first.until(() => first.q('.bullets'), 'first load');
+  first.dom.window.close();
+  clock.t += 2 * 60 * MINUTE;
+  const app = await boot(null, { idb, now: clock.now, bridge: { product: async () => { throw 'verify'; } } });
+  t.after(() => app.dom.window.close());
+  await app.settle();
+  await app.navigate('/product/B000000001');
+  await app.until(() => /Prices may have changed/.test(app.q('#sync').textContent), 'warning');
+  assert.equal(app.q('#sync').textContent, 'Prices may have changed. Amazon confirms the price at checkout.');
+  assert.equal(app.q('.status'), null);
+  assert.ok(app.q('.bullets'));
+  assert.match(app.q('.price').textContent, /\$12\.50/);
+});
+
+test('entries older than seven days are ignored and deleted', async t => {
+  const idb = fakeIDB(), clock = makeClock();
+  const first = await boot(null, { idb, now: clock.now, bridge: { product: async () => productDto() } });
+  await first.navigate('/product/B000000001');
+  await first.until(() => first.q('.bullets'), 'first load');
+  first.dom.window.close();
+  clock.t += 8 * 24 * 60 * MINUTE;
+  const { gate, release } = gated();
+  const app = await boot(null, { idb, now: clock.now, bridge: { product: async () => { await gate; return productDto(); } } });
+  t.after(() => app.dom.window.close());
+  await app.settle();
+  await app.navigate('/product/B000000001');
+  await wait(30);
+  assert.ok(app.q('.status.loading'), 'treated as a first visit');
+  assert.equal(app.q('.bullets'), null);
+  release();
+  await app.until(() => app.q('.bullets'), 'fresh load');
+});
+
+test('search results are served stale from the cache and refreshed only when they changed', async t => {
+  const idb = fakeIDB(), clock = makeClock();
+  const first = await boot(null, { idb, now: clock.now, bridge: { search: async () => results([item(1), item(2)]) } });
+  await first.navigate('/search?q=lamp');
+  await first.until(() => first.cards().length === 2, 'cards');
+  first.dom.window.close();
+  clock.t += 20 * MINUTE;
+  const { gate, release } = gated();
+  const app = await boot(null, { idb, now: clock.now, bridge: { search: async () => { await gate; return results([item(1), item(2), item(3)]); } } });
+  t.after(() => app.dom.window.close());
+  await app.settle();
+  await app.navigate('/search?q=lamp');
+  await app.until(() => app.cards().length === 2, 'stale cards');
+  assert.equal(app.q('#sync').textContent, 'Checking for updates…');
+  assert.equal(app.q('.skeleton'), null);
+  release();
+  await app.until(() => app.cards().length === 3, 'refreshed cards');
+  assert.equal(app.q('#sync').textContent, 'Updated just now');
+  assert.equal(app.requests.filter(r => r.type === 'search').length, 1);
+});
+
+test('the persistent cache falls back to memory when IndexedDB is unavailable', async t => {
+  const app = await boot(null, { bridge: { search: async () => results([item(1)]) } });
+  t.after(() => app.dom.window.close());
+  await app.settle();
+  await app.navigate('/search?q=lamp');
+  await app.until(() => app.cards().length === 1, 'cards');
+  await app.navigate('/diagnostics');
+  await app.until(() => app.q('.diag'), 'diagnostics');
+  assert.match(app.q('.diag').textContent, /1 of 300 · this session only/);
+});
+
+test('coupon text is sanitized and shown only as a badge beside the product price', async () => {
+  const dto = coupon => core.cleanProduct(productDto({ coupon }), 'B000000001').coupon;
+  assert.equal(dto('  Save 10%   with coupon '), 'Save 10% with coupon');
+  assert.equal(dto('x'.repeat(80)), 'x'.repeat(80));
+  assert.equal(dto('x'.repeat(81)), null);
+  assert.equal(dto(''), null);
+  assert.equal(dto(12), null);
+  assert.equal(dto({ toString: () => 'sneaky' }), null);
+  assert.equal(core.cleanProduct(productDto(), 'B000000001').coupon, null, 'older extensions send no coupon');
+  const app = await boot(null, { bridge: { search: async () => results([item(1, { coupon: 'Save big' })]), product: async () => productDto({ coupon: '<img src=x onerror=alert(1)>' }) } });
+  try {
+    await app.navigate('/search?q=lamp');
+    await app.until(() => app.cards().length === 1, 'cards');
+    assert.equal(app.q('.coupon'), null, 'search cards never show coupons');
+    await app.navigate('/product/B000000001');
+    await app.until(() => app.q('.coupon'), 'coupon');
+    assert.equal(app.q('.price-row .coupon').textContent, '<img src=x onerror=alert(1)>');
+    assert.equal(app.q('.coupon img'), null);
+  } finally { app.dom.window.close(); }
+});
+
+async function boardWithCards(n, bridge) {
+  const app = await boot(null, { bridge: { search: async () => results(manyItems(n)), ...bridge } });
+  await app.settle();
+  await app.navigate('/search?q=lamp');
+  await app.until(() => app.cards().length === n, 'cards');
+  return app;
+}
+const link = n => `a.product-art[href="#/product/B0000000${String(n).padStart(2, '0')}"]`;
+
+test('prefetch warms a product on press, hover, touch and focus, with low priority, and silently', async t => {
+  const app = await boardWithCards(6, { product: async ({ asin }) => dtoFor(asin) });
+  t.after(() => app.dom.window.close());
+  hover(app, link(1), 'pointerdown');
+  await app.until(() => productRequests(app).length === 1, 'press');
+  assert.deepEqual(productRequests(app)[0].payload, { asin: 'B000000001', priority: 'low' });
+  hover(app, link(2), 'touchstart');
+  hover(app, link(3), 'focusin');
+  await app.until(() => productRequests(app).length === 3, 'touch and focus');
+  hover(app, link(4), 'pointerenter');
+  await wait(60);
+  hover(app, link(4), 'pointerleave');
+  await wait(120);
+  assert.equal(productRequests(app).length, 3, 'leaving before 120 ms cancels the hover');
+  hover(app, link(4), 'pointerenter');
+  await wait(60);
+  assert.equal(productRequests(app).length, 3, 'not before 120 ms');
+  await app.until(() => productRequests(app).length === 4, 'hover');
+  // Warm pages are not fetched again, and visiting one sends no further request.
+  hover(app, link(1), 'pointerdown');
+  await wait(30);
+  await app.navigate('/product/B000000001');
+  await app.until(() => app.q('.bullets'), 'instant page');
+  assert.equal(productRequests(app).length, 4);
+  assert.equal(app.q('.status'), null);
+});
+
+test('prefetch skips duplicates, allows two in flight, twelve a minute, and respects Save-Data', async t => {
+  const { gate, release } = gated();
+  const app = await boardWithCards(14, { product: async ({ asin }) => { await gate; return dtoFor(asin); } });
+  t.after(() => app.dom.window.close());
+  for (const n of [1, 1, 2, 3]) hover(app, link(n), 'pointerdown');
+  await wait(40);
+  assert.deepEqual(productRequests(app).map(r => r.payload.asin), ['B000000001', 'B000000002'], 'deduped, and capped at two in flight');
+  release();
+  await wait(40);
+  hover(app, link(3), 'pointerdown');
+  await app.until(() => productRequests(app).length === 3, 'a slot frees up');
+  for (let n = 4; n <= 12; n++) { hover(app, link(n), 'pointerdown'); await app.until(() => productRequests(app).length === n, `prefetch ${n}`); await wait(15); }
+  hover(app, link(13), 'pointerdown');
+  await wait(40);
+  assert.equal(productRequests(app).length, 12, 'the thirteenth within a minute is dropped');
+  const saver = await boardWithCards(2, { product: async ({ asin }) => dtoFor(asin) });
+  t.after(() => saver.dom.window.close());
+  Object.defineProperty(saver.w.navigator, 'connection', { value: { saveData: true }, configurable: true });
+  hover(saver, link(1), 'pointerdown');
+  await wait(40);
+  assert.equal(productRequests(saver).length, 0);
+});
+
+test('visiting a product that is being prefetched reuses the request in flight', async t => {
+  const { gate, release } = gated();
+  const app = await boardWithCards(2, { product: async ({ asin }) => { await gate; return dtoFor(asin); } });
+  t.after(() => app.dom.window.close());
+  hover(app, link(1), 'pointerdown');
+  await app.until(() => productRequests(app).length === 1, 'prefetch');
+  await app.navigate('/product/B000000001');
+  await wait(30);
+  assert.ok(app.q('.status.loading'));
+  assert.equal(productRequests(app).length, 1, 'no second request');
+  release();
+  await app.until(() => app.q('.bullets'), 'page');
+  assert.equal(productRequests(app).length, 1);
+});
+
+test('a failed prefetch is silent, and the page visit then asks normally', async t => {
+  let calls = 0;
+  const app = await boardWithCards(2, { product: async ({ asin, priority }) => { calls++; if (priority === 'low') throw 'busy'; return dtoFor(asin); } });
+  t.after(() => app.dom.window.close());
+  hover(app, link(1), 'pointerdown');
+  await app.until(() => calls === 1, 'prefetch');
+  await wait(30);
+  assert.equal(app.q('.status.error'), null);
+  assert.equal(app.q('#toast').classList.contains('visible'), false);
+  await app.navigate('/product/B000000001');
+  await app.until(() => app.q('.bullets'), 'page');
+  assert.deepEqual(productRequests(app).map(r => r.payload), [{ asin: 'B000000001', priority: 'low' }, { asin: 'B000000001' }]);
+});
+
+test('without the bridge, hovering a product sends nothing', async t => {
+  const app = await boot({ products: [{ id: 'B012345678', title: 'Desk lamp', price: 20 }] }); t.after(() => app.dom.window.close());
+  const posted = [];
+  app.w.addEventListener('message', event => { if (event.data?.direction === 'request') posted.push(event.data.type); });
+  await app.settle();
+  posted.length = 0;
+  hover(app, 'a.product-art', 'pointerdown');
+  hover(app, 'a.product-title', 'focusin');
+  await wait(30);
+  assert.deepEqual(posted, []);
+});
+
+test('diagnostics shows bridge status and a request log without queries or ASINs, and clears the cache', async t => {
+  const app = await boot(null, { bridge: { search: async () => results([item(1)]), product: async () => productDto(), suggest: async () => { throw 'busy'; } } });
+  t.after(() => app.dom.window.close());
+  await app.settle();
+  assert.equal(app.q('.footer a[href="#/diagnostics"]').textContent, 'Diagnostics');
+  await app.navigate('/search?q=secret+walrus');
+  await app.until(() => app.cards().length === 1, 'cards');
+  await app.navigate('/product/B000000001');
+  await app.until(() => app.q('.bullets'), 'product');
+  await app.navigate('/diagnostics');
+  await app.until(() => app.q('.diag'), 'diagnostics');
+  const text = app.q('main').textContent;
+  assert.match(text, /Connected/);
+  assert.match(text, /2\.0\.0/);
+  assert.deepEqual(app.qa('.specs tbody tr').map(tr => [...tr.cells].map(c => c.textContent)).map(([type, ms, result]) => [type, /^\d+ ms$/.test(ms), result]), [['product', true, 'ok'], ['search', true, 'ok']]);
+  assert.doesNotMatch(text, /walrus|B000000001|Item 1/);
+  assert.match(app.q('.diag').textContent, /Cached Amazon pages[^]*[1-9]\d* of 300/);
+  const before = app.requests.filter(r => r.type === 'search').length;
+  app.click('[data-action="clear-cache"]');
+  await app.until(() => /Cached Amazon pages0 of 300/.test(app.q('.diag')?.textContent ?? ''), 'cleared');
+  await app.navigate('/search?q=secret+walrus');
+  await app.until(() => app.cards().length === 1, 'cards again');
+  assert.equal(app.requests.filter(r => r.type === 'search').length, before + 1, 'the in-memory cache was cleared too');
+});
+
+test('diagnostics keeps only the last twenty requests and works without the bridge', async t => {
+  const app = await boot(); t.after(() => app.dom.window.close());
+  await app.settle();
+  await app.navigate('/diagnostics');
+  await app.until(() => app.q('.diag'), 'diagnostics');
+  assert.match(app.q('.diag').textContent, /BridgeNot detected/);
+  assert.match(app.q('main').textContent, /None yet this session/);
+  const bridge = await boot(null, { bridge: { suggest: async () => ({ suggestions: [] }) } }); t.after(() => bridge.dom.window.close());
+  await bridge.settle();
+  for (let i = 0; i < 25; i++) { bridge.fill('#search', `lamp ${i}`); await wait(5); }
+  await bridge.navigate('/diagnostics');
+  await bridge.until(() => bridge.q('.diag'), 'diagnostics');
+  assert.ok(bridge.qa('.specs tbody tr').length <= 20);
+});
+
+test('delete all items also clears cached Amazon data', async t => {
+  const app = await boot({ products: [{ id: 'B000000001', title: 'Item 1' }] }, { bridge: { search: async () => results([item(1)]) } });
+  t.after(() => app.dom.window.close());
+  await app.settle();
+  await app.navigate('/search?q=lamp');
+  await app.until(() => app.cards().length === 1, 'cards');
+  await app.navigate('/');
+  app.click('[data-action="delete-all"]');
+  app.click('[data-action="confirm-delete-all"]');
+  await app.navigate('/search?q=lamp');
+  await app.until(() => app.cards().length === 1, 'cards again');
+  assert.equal(app.requests.filter(r => r.type === 'search').length, 2);
 });

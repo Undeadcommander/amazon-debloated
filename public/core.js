@@ -44,7 +44,7 @@ export function snapshot(p, note = '') {
 
 /** A product-shaped object for views that only know a snapshot or a search card. */
 export function shell(p) {
-  return { id: p.id, title: str(p.title, 300) || `Amazon product ${p.id}`, brand: orNull(p.brand, 80), price: num(p.price), listPrice: num(p.listPrice), rating: num(p.rating, 5), reviews: num(p.reviews, 1e9), images: isImageId(p.image) ? [p.image] : [], bullets: [], details: [], breadcrumbs: [], availability: null, buyable: null, soldBy: null, shipsFrom: null, variants: null };
+  return { id: p.id, title: str(p.title, 300) || `Amazon product ${p.id}`, brand: orNull(p.brand, 80), price: num(p.price), listPrice: num(p.listPrice), rating: num(p.rating, 5), reviews: num(p.reviews, 1e9), images: isImageId(p.image) ? [p.image] : [], bullets: [], details: [], breadcrumbs: [], availability: null, buyable: null, soldBy: null, shipsFrom: null, coupon: null, variants: null };
 }
 
 export function normalizeState(input) {
@@ -97,6 +97,9 @@ export function cleanSearch(raw, q = '', page = 1, sort = '') {
   return { q, page, sort, items: raw.items.slice(0, 100).map(cleanItem).filter(Boolean), hasNext: raw.hasNext === true };
 }
 
+// Optional (older extensions never send it); a coupon line longer than 80 characters is dropped, not cut.
+const cleanCoupon = value => { const text = str(value, 81); return text && text.length <= 80 ? text : null; };
+
 export function cleanProduct(raw, expected) {
   if (!raw || typeof raw !== 'object' || !isAsin(raw.asin) || (expected && raw.asin !== expected)) return null;
   const title = str(raw.title, 300);
@@ -114,7 +117,7 @@ export function cleanProduct(raw, expected) {
     bullets: list(raw.bullets, 10).map(b => str(b, 500)).filter(Boolean),
     details: list(raw.details, 12).filter(d => Array.isArray(d)).map(([k, x]) => [str(k, 80), str(x, 300)]).filter(([k, x]) => k && x),
     breadcrumbs: list(raw.breadcrumbs, 6).map(c => str(c, 80)).filter(Boolean),
-    availability: orNull(raw.availability, 120), buyable: raw.buyable === true, soldBy: orNull(raw.soldBy, 120), shipsFrom: orNull(raw.shipsFrom, 120), variants,
+    availability: orNull(raw.availability, 120), buyable: raw.buyable === true, soldBy: orNull(raw.soldBy, 120), shipsFrom: orNull(raw.shipsFrom, 120), coupon: cleanCoupon(raw.coupon), variants,
   };
 }
 
@@ -151,10 +154,11 @@ export function createCache(max, ttl, now = () => Date.now()) {
       map.delete(key); map.set(key, entry);
       return { value: entry.value, fresh: now() - entry.at < ttl };
     },
-    set(key, value) {
-      map.delete(key); map.set(key, { value, at: now() });
+    set(key, value, at = now()) {
+      map.delete(key); map.set(key, { value, at });
       if (map.size > max) map.delete(map.keys().next().value);
     },
+    clear() { map.clear(); },
     get size() { return map.size; },
   };
 }

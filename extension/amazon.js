@@ -63,12 +63,65 @@
     });
   }
 
-  async function readPage(url, acceptsPath) {
+  function cartFormCutoff() {
+    let buttonAt = -1;
+    let formEnd = -1;
+    let scanned = 0;
+    return html => {
+      // If a Subscribe & Save accordion appears before the one-time buy box, don't cut off on it.
+      if (buttonAt < 0) {
+        let searchFrom = Math.max(0, scanned - 64);
+        for (;;) {
+          const at = html.indexOf('id="add-to-cart-button"', searchFrom);
+          if (at < 0) break;
+          const prior = html.slice(Math.max(0, at - 4096), at);
+          const inSnsContext = /snsAccordion|subscribeAndSave|id="sns/i.test(prior) &&
+            !/desktop_qualifiedBuyBox|oneTimeBuyBox|newAccordionRow_0/i.test(prior.slice(prior.search(/snsAccordion|subscribeAndSave|id="sns/i)));
+          if (!inSnsContext) { buttonAt = at; break; }
+          searchFrom = at + 23;
+        }
+      }
+      if (buttonAt >= 0 && formEnd < 0) formEnd = html.indexOf('</form>', Math.max(buttonAt, Math.max(0, scanned - 64)));
+      scanned = html.length;
+      return formEnd >= 0 && html.length >= formEnd + 32768;
+    };
+  }
+
+  async function readHtml(response, stopWhen) {
+    if (!stopWhen || typeof response.body?.getReader !== 'function') return response.text();
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let html = '';
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        html += decoder.decode(value, { stream: true });
+        if (stopWhen(html)) {
+          await reader.cancel().catch(() => {});
+          break;
+        }
+      }
+      html += decoder.decode();
+      return html;
+    } catch (error) {
+      await reader.cancel().catch(() => {});
+      throw error;
+    }
+  }
+
+  async function readPage(url, acceptsPath, stopWhen) {
     const response = await amazonFetch(url);
-    if (!response.ok) throw new Error('Amazon page unavailable');
+    if (!response.ok) {
+      await response.body?.cancel?.().catch(() => {});
+      throw new Error('Amazon page unavailable');
+    }
     const finalUrl = new URL(response.url);
-    if (finalUrl.origin !== origin || !acceptsPath(finalUrl.pathname)) throw new Error('Unexpected Amazon page');
-    const page = new DOMParser().parseFromString(await response.text(), 'text/html');
+    if (finalUrl.origin !== origin || !acceptsPath(finalUrl.pathname)) {
+      await response.body?.cancel?.().catch(() => {});
+      throw new Error('Unexpected Amazon page');
+    }
+    const page = new DOMParser().parseFromString(await readHtml(response, stopWhen), 'text/html');
     if (page.querySelector('#ap_email, #signInSubmit, #captchacharacters')) throw new Error('Amazon needs attention');
     return page;
   }
@@ -95,18 +148,37 @@
     return quantities;
   }
 
+  function isSubscribeNode(node) {
+    return Boolean(node?.closest?.('[id*="sns" i], [id*="subscribe" i], [data-feature-name*="sns" i], [data-csa-c-slot-id*="sns" i]'));
+  }
+
+  function isSubscribeForm(form) {
+    if (!form) return false;
+    if (isSubscribeNode(form)) return true;
+    const isSns = form.querySelector('input[name="isSNS"]')?.value;
+    const delivery = form.querySelector('input[name="deliveryOption"]:checked, input[type="hidden"][name="deliveryOption"]')?.value;
+    return /^(?:true|1)$/i.test(String(isSns ?? '')) || /^sns$/i.test(String(delivery ?? ''));
+  }
+
   async function prepareItem({ id, quantity }) {
     const productPath = `/dp/${id}`;
     const productUrl = `${origin}${productPath}`;
     let page;
     try {
-      page = await readPage(productUrl, path => path === productPath || path.startsWith(`${productPath}/ref=`));
+      page = await readPage(productUrl, path => path === productPath || path.startsWith(`${productPath}/ref=`), cartFormCutoff());
     } catch {
       throw new Error('Could not read the Amazon listing.');
     }
 
-    const button = page.querySelector('#add-to-cart-button');
+    const candidates = [...page.querySelectorAll('#add-to-cart-button, input[name="submit.add-to-cart"]')];
+    const button = candidates.find(el => !el.matches(':disabled') && el.name === 'submit.add-to-cart' &&
+      !isSubscribeNode(el) && !isSubscribeForm(el.form)) ??
+      candidates.find(el => !isSubscribeNode(el) && !isSubscribeForm(el.form)) ??
+      candidates[0];
     const form = button?.form;
+    if (button && (isSubscribeNode(button) || isSubscribeForm(form))) {
+      throw new Error('Amazon only offered Subscribe & Save for this listing.');
+    }
     if (!form || button.matches(':disabled') || button.name !== 'submit.add-to-cart' ||
         (button.getAttribute('formmethod') ?? form.method).toLowerCase() !== 'post') {
       throw new Error('Amazon did not offer its standard Add to Cart form.');
@@ -120,6 +192,9 @@
     }
 
     const data = new FormData(form, button);
+    if (/^(?:true|1)$/i.test(String(data.get('isSNS') ?? '')) || /^sns$/i.test(String(data.get('deliveryOption') ?? ''))) {
+      throw new Error('Amazon only offered Subscribe & Save for this listing.');
+    }
     if (!['ASIN', 'items[0.base][asin]'].every(field =>
       data.getAll(field).length === 1 && data.get(field) === id) ||
       !data.get('anti-csrftoken-a2z') ||
@@ -153,17 +228,32 @@
         items.map(item => ({ ...item, reason: 'Not submitted.' })));
     }
 
+    view.status.textContent = items.length > 1
+      ? `Preparing ${items.length} items from Amazon…`
+      : 'Preparing item from Amazon…';
+    const prepared = new Array(items.length);
+    let cursor = 0;
+    const concurrency = Math.min(3, items.length);
+    await Promise.all(Array.from({ length: concurrency }, async () => {
+      while (cursor < items.length) {
+        const index = cursor++;
+        const item = items[index];
+        try {
+          prepared[index] = { item, request: await prepareItem(item) };
+        } catch (error) {
+          prepared[index] = { item, error: error.message };
+        }
+      }
+    }));
+
     const outcomes = [];
-    for (const [index, item] of items.entries()) {
-      view.status.textContent = `Adding item ${index + 1} of ${items.length} to Amazon…`;
-      let request;
-      try {
-        request = await prepareItem(item);
-      } catch (error) {
-        outcomes.push({ ...item, submitted: false, reason: error.message });
+    for (const [index, entry] of prepared.entries()) {
+      const { item, request, error } = entry;
+      if (error) {
+        outcomes.push({ ...item, submitted: false, reason: error });
         continue;
       }
-
+      view.status.textContent = `Adding item ${index + 1} of ${items.length} to Amazon…`;
       let reason = 'Amazon did not show the full requested increase.';
       try {
         const response = await amazonFetch(request.url, { method: 'POST', body: request.body, redirect: 'manual' });

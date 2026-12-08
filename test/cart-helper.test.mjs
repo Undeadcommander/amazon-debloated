@@ -164,3 +164,57 @@ test('withheld Amazon host access is reported as permission, without tripping th
   assert.equal(helper.calls.length, 0);
   assert.equal(helper.storage['bare-breaker'], undefined);
 });
+
+test('low-priority prefetches use cache/in-flight, fail fast with busy when busy, and never trip the breaker', async () => {
+  const pending = [];
+  const helper = launchWorker({
+    data: (kind, params) => new Promise(resolve => {
+      pending.push({ kind, params, resolve });
+    }),
+  });
+
+  // Invalid priority is rejected.
+  assert.deepEqual(await helper.send(request('product', { asin: 'B012345678', priority: 'urgent' }), bare), { ok: false, error: 'bad-request' });
+  assert.deepEqual(await helper.send(request('search', { q: 'lamp', priority: 'high' }), bare), { ok: false, error: 'bad-request' });
+
+  // Fill both active concurrency slots with normal requests.
+  const first = helper.send(request('product', { asin: 'B000000001' }), bare);
+  const second = helper.send(request('product', { asin: 'B000000002' }), bare);
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(pending.length, 2);
+
+  // A low-priority request for an in-flight ASIN shares the existing promise.
+  const shared = helper.send(request('product', { asin: 'B000000001', priority: 'low' }), bare);
+  // A low-priority request for a new ASIN fails fast with busy without queueing or tripping the breaker.
+  assert.deepEqual(await helper.send(request('product', { asin: 'B000000003', priority: 'low' }), bare), { ok: false, error: 'busy' });
+  assert.equal(helper.storage['bare-breaker'], undefined);
+
+  pending[0].resolve({ asin: 'B000000001', title: 'One' });
+  pending[1].resolve({ asin: 'B000000002', title: 'Two' });
+  assert.deepEqual(await first, { ok: true, data: { asin: 'B000000001', title: 'One' } });
+  assert.deepEqual(await shared, { ok: true, data: { asin: 'B000000001', title: 'One' } });
+  assert.deepEqual(await second, { ok: true, data: { asin: 'B000000002', title: 'Two' } });
+  assert.equal(helper.calls.length, 2);
+
+  // A low-priority request for a cached ASIN succeeds from cache even when tokens are low.
+  assert.deepEqual(await helper.send(request('product', { asin: 'B000000001', priority: 'low' }), bare), { ok: true, data: { asin: 'B000000001', title: 'One' } });
+  assert.equal(helper.calls.length, 2);
+
+  // One more normal request drops burst tokens below 2 (leaving headroom only for user clicks).
+  const third = helper.send(request('product', { asin: 'B000000004' }), bare);
+  await new Promise(resolve => setTimeout(resolve, 10));
+  pending[2].resolve({ asin: 'B000000004', title: 'Four' });
+  await third;
+  assert.deepEqual(await helper.send(request('product', { asin: 'B000000005', priority: 'low' }), bare), { ok: false, error: 'busy' });
+  assert.equal(helper.calls.length, 3);
+  assert.equal(helper.storage['bare-breaker'], undefined);
+
+  // A normal request arriving concurrently with a low-priority request that fast-fails with 'busy' succeeds instead of inheriting 'busy'.
+  const lowP = helper.send(request('product', { asin: 'B000000006', priority: 'low' }), bare);
+  const normalP = helper.send(request('product', { asin: 'B000000006' }), bare);
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(pending.length, 4);
+  pending[3].resolve({ asin: 'B000000006', title: 'Six' });
+  assert.deepEqual(await lowP, { ok: false, error: 'busy' });
+  assert.deepEqual(await normalP, { ok: true, data: { asin: 'B000000006', title: 'Six' } });
+});

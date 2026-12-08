@@ -69,11 +69,15 @@ const buckets = {
   page: { tokens: 4, max: 4, perSecond: 1, at: Date.now() },
   suggest: { tokens: 10, max: 10, perSecond: 5, at: Date.now() },
 };
-async function acquire(name) {
+function refill(name) {
   const bucket = buckets[name];
   const now = Date.now();
   bucket.tokens = Math.min(bucket.max, bucket.tokens + Math.max(0, now - bucket.at) / 1000 * bucket.perSecond);
   bucket.at = now;
+  return bucket;
+}
+async function acquire(name) {
+  const bucket = refill(name);
   bucket.tokens -= 1;
   if (bucket.tokens >= 0) return;
   const wait = -bucket.tokens / bucket.perSecond * 1000;
@@ -172,15 +176,33 @@ function remember(key, data) {
   if (cache.size > 60) cache.delete(cache.keys().next().value);
 }
 
-async function amazonPage(kind, params) {
+async function amazonPage(kind, params, priority = 'normal') {
   const key = kind + ':' + JSON.stringify(params);
   const cached = cache.get(key);
   if (cached && Date.now() - cached.at < FRESH[kind]) return cached.data;
-  if (inflight.has(key)) return inflight.get(key);
+  const existing = inflight.get(key);
+  if (existing) {
+    if (priority === 'low' || existing.priority === 'normal') return existing.promise;
+    // A normal request never inherits a low-priority fast-fail 'busy'; retry normally if it bails.
+    return existing.promise.catch(error => {
+      if (error instanceof BridgeError && error.code === 'busy') {
+        if (inflight.get(key) === existing) inflight.delete(key);
+        return amazonPage(kind, params, 'normal');
+      }
+      throw error;
+    });
+  }
   const job = (async () => {
     await requireAmazonAccess();
     await checkBreaker();
-    await acquire('page');
+    if (priority === 'low') {
+      // Prefetches never queue, never take the last burst token, and fail fast without tripping the breaker.
+      const bucket = refill('page');
+      if (active >= 2 || waiting.length > 0 || bucket.tokens < 2) throw new BridgeError('busy');
+      bucket.tokens -= 1;
+    } else {
+      await acquire('page');
+    }
     return limit(async () => {
       await checkBreaker();
       try {
@@ -193,8 +215,10 @@ async function amazonPage(kind, params) {
         throw error;
       }
     });
-  })().finally(() => inflight.delete(key));
-  inflight.set(key, job);
+  })().finally(() => {
+    if (inflight.get(key)?.promise === job) inflight.delete(key);
+  });
+  inflight.set(key, { promise: job, priority });
   return job;
 }
 
@@ -251,12 +275,18 @@ async function handle({ type, payload }) {
   if (type === 'search') {
     const page = payload?.page ?? 1;
     const sort = payload?.sort ?? '';
-    if (!Number.isInteger(page) || page < 1 || page > 20 || !SORTS.includes(sort)) throw new BridgeError('bad-request');
-    return amazonPage('search', { q: query(payload?.q), page, sort });
+    const priority = payload?.priority ?? 'normal';
+    if (!Number.isInteger(page) || page < 1 || page > 20 || !SORTS.includes(sort) || !['normal', 'low'].includes(priority)) {
+      throw new BridgeError('bad-request');
+    }
+    return amazonPage('search', { q: query(payload?.q), page, sort }, priority);
   }
   if (type === 'product') {
-    if (typeof payload?.asin !== 'string' || !ASIN.test(payload.asin)) throw new BridgeError('bad-request');
-    return amazonPage('product', { asin: payload.asin });
+    const priority = payload?.priority ?? 'normal';
+    if (typeof payload?.asin !== 'string' || !ASIN.test(payload.asin) || !['normal', 'low'].includes(priority)) {
+      throw new BridgeError('bad-request');
+    }
+    return amazonPage('product', { asin: payload.asin }, priority);
   }
   if (type === 'cart:open') {
     const items = validateItems(payload?.items);

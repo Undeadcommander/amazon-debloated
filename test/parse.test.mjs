@@ -5,7 +5,8 @@ import { runInThisContext } from 'node:vm';
 import { JSDOM } from 'jsdom';
 
 runInThisContext(await readFile(new URL('../extension/parse.js', import.meta.url), 'utf8'));
-const { parseSearch, parseProduct, detectBlock, money, count, rating } = globalThis.BareParse;
+runInThisContext(await readFile(new URL('../extension/amazon-data.js', import.meta.url), 'utf8'));
+const { parseSearch, parseProduct, productCutoff, detectBlock, money, count, rating } = globalThis.BareParse;
 const fixture = name => readFile(new URL(`./fixtures/${name}`, import.meta.url), 'utf8');
 const documentOf = html => new JSDOM(html).window.document;
 // Snapshots from live Amazon US pages (Dec 2026), trimmed to the parts the parser reads.
@@ -111,4 +112,114 @@ test('variant names come from the twister block, not an earlier "dimensions" key
   const html = (await fixture('product.html')).replace('<body>', '<body><script>var ad = { "dimensions": "300x250", "other": 1 };</script>');
   const product = parseProduct(documentOf(html), html, 'B088NRLMPV');
   assert.deepEqual(product.variants.dimensions, ['Color', 'Size', 'Total product quantity']);
+});
+
+test('productCoupon extracts one-time coupons, strips Terms, and ignores hidden or Subscribe & Save coupons', () => {
+  const wrap = inner => `<html><body><span id="productTitle">Coffee Pods</span><div id="apex_desktop">${inner}</div></body></html>`;
+  const oneTime = wrap(`<div id="promoPriceBlockMessage_feature_div">
+    <span id="donepctch1" class="aok-hidden">$1.98 off coupon applied Terms</span>
+    <span id="couponTextpctch1" class="a-color-success couponLabelText">Apply $1.98 coupon Terms</span>
+  </div>`);
+  assert.equal(parseProduct(documentOf(oneTime), oneTime, 'B0CB1R8MHC').coupon, 'Apply $1.98 coupon');
+
+  // On live Amazon, #promoPriceBlockMessage_feature_div is often a sibling of #apex_desktop, not inside it.
+  const siblingPromo = `<html><body><span id="productTitle">Coffee Pods</span><div id="apex_desktop"><span>$25.97</span></div>
+    <div id="promoPriceBlockMessage_feature_div"><span id="couponTextpctch9" class="couponLabelText">Apply $1.98 coupon Terms</span></div></body></html>`;
+  assert.equal(parseProduct(documentOf(siblingPromo), siblingPromo, 'B0CB1R8MHC').coupon, 'Apply $1.98 coupon');
+
+  const clipped = wrap(`<div id="promoPriceBlockMessage_feature_div">
+    <span id="donepctch2">$2.50 off coupon applied Terms</span>
+    <span id="couponTextpctch2" class="aok-hidden couponLabelText">Apply $2.50 coupon Terms</span>
+  </div>`);
+  assert.equal(parseProduct(documentOf(clipped), clipped, 'B0CB1R8MHC').coupon, '$2.50 off coupon applied');
+
+  const snsOnly = wrap(`<div id="promoPriceBlockMessage_feature_div">
+    <span id="couponTextpctch3" class="couponLabelText">Save 25%: Coupon available when you select Subscribe &amp; Save . Shop items | Terms</span>
+  </div><div id="snsAccordionRowMiddle"><div id="promoPriceBlockMessage_feature_div">
+    <span id="couponTextpctch4" class="couponLabelText">Save an extra 25% on your first Subscribe and Save order. Shop items | Terms</span>
+  </div></div>`);
+  assert.equal(parseProduct(documentOf(snsOnly), snsOnly, 'B07NYQ6ML7').coupon, null);
+});
+
+test('buyable is false for Subscribe & Save-only listings and true when a one-time Add to Cart button exists', () => {
+  const snsOnly = `<html><body><span id="productTitle">Pods</span>
+    <div id="snsAccordionRowMiddle"><form><input type="submit" id="add-to-cart-button" name="submit.add-to-cart"></form></div></body></html>`;
+  assert.equal(parseProduct(documentOf(snsOnly), snsOnly, 'B000000001').buyable, false);
+
+  const snsHiddenField = `<html><body><span id="productTitle">Pods</span>
+    <form><input type="hidden" name="deliveryOption" value="sns"><input type="submit" id="add-to-cart-button" name="submit.add-to-cart"></form></body></html>`;
+  assert.equal(parseProduct(documentOf(snsHiddenField), snsHiddenField, 'B000000001').buyable, false);
+
+  const both = `<html><body><span id="productTitle">Pods</span>
+    <div id="snsAccordionRowMiddle"><form><input type="submit" id="add-to-cart-button" name="submit.add-to-cart"></form></div>
+    <div id="desktop_qualifiedBuyBox"><form><input type="submit" id="add-to-cart-button" name="submit.add-to-cart"></form></div></body></html>`;
+  assert.equal(parseProduct(documentOf(both), both, 'B000000001').buyable, true);
+});
+
+test('productCutoff and BareData stop streaming product HTML early without losing fields', async () => {
+  const cutoff = productCutoff();
+  assert.equal(cutoff('<div id="feature-bullets"></div>'), false);
+  const fullHtml = await fixture('product.html');
+  const padding = '<!-- reviews and recommendations -->'.repeat(5000);
+  const streamed = `${fullHtml}<div id="customer-reviews_feature_div">Reviews</div>${padding}`;
+  const encoder = new TextEncoder();
+  const bytes = encoder.encode(streamed);
+  const chunkSize = 32768;
+  let cancelled = false;
+  let chunksRead = 0;
+  let pos = 0;
+
+  const prevFetch = globalThis.fetch;
+  const prevDOMParser = globalThis.DOMParser;
+  try {
+    globalThis.DOMParser = new JSDOM('').window.DOMParser;
+    globalThis.fetch = async url => ({
+      status: 200,
+      url,
+      body: {
+        getReader: () => ({
+          async read() {
+            if (pos >= bytes.length) return { done: true, value: undefined };
+            chunksRead++;
+            const slice = bytes.slice(pos, pos + chunkSize);
+            pos += chunkSize;
+            return { done: false, value: slice };
+          },
+          async cancel() { cancelled = true; },
+        }),
+      },
+    });
+    const product = await globalThis.BareData.fetchAndParse('product', { asin: 'B088NRLMPV' });
+    assert.equal(cancelled, true, 'stream should cancel early after markers + margin');
+    assert.ok(chunksRead < Math.ceil(bytes.length / chunkSize), 'should not download trailing review/recommendation chunks');
+    assert.equal(product.title, 'Anker USB C to USB C Cable, 60W Fast Charging Cable (2-Pack, 6 ft, Black)');
+    assert.equal(product.price, 9.99);
+    assert.equal(product.buyable, true);
+
+    // 404 short-circuits before reading body
+    let bodyRead = false;
+    let bodyCancelled = false;
+    globalThis.fetch = async url => ({
+      status: 404,
+      url,
+      body: {
+        getReader: () => ({ async read() { bodyRead = true; return { done: true }; } }),
+        async cancel() { bodyCancelled = true; },
+      },
+    });
+    await assert.rejects(() => globalThis.BareData.fetchAndParse('product', { asin: 'B088NRLMPV' }), err => err.code === 'not-found');
+    assert.equal(bodyRead, false);
+    assert.equal(bodyCancelled, true);
+
+    // HTTP 503 with a CAPTCHA body is classified as 'verify', not 'busy'.
+    globalThis.fetch = async url => ({
+      status: 503,
+      url,
+      text: async () => '<html><form action="/errors/validateCaptcha"><input id="captchacharacters"></form></html>',
+    });
+    await assert.rejects(() => globalThis.BareData.fetchAndParse('product', { asin: 'B088NRLMPV' }), err => err.code === 'verify');
+  } finally {
+    globalThis.fetch = prevFetch;
+    globalThis.DOMParser = prevDOMParser;
+  }
 });

@@ -90,7 +90,7 @@ test('posts native quantities once, preserves existing cart quantities, and refr
   });
   assert.deepEqual(result.messages, [{ type: 'bare-cart:claim' }]);
   assert.deepEqual(locks, [['bare-amazon-cart-transfer', false]]);
-  assert.deepEqual(result.calls.map(call => call.url), [cart, `${origin}/dp/${notebook}`, add, `${origin}/dp/${charger}`, add, cart]);
+  assert.deepEqual(result.calls.map(call => call.url), [cart, `${origin}/dp/${notebook}`, `${origin}/dp/${charger}`, add, add, cart]);
   for (const call of result.calls) {
     assert.equal(call.mode, 'same-origin');
     assert.equal(call.credentials, 'same-origin');
@@ -179,4 +179,137 @@ test('does not retry an ambiguous POST or declare success when sign-in prevents 
   assert.match(result.status, /couldn’t verify.*review your cart before adding manually/i);
   assert.match(result.panel.querySelector('li').textContent, /result of the add request is unknown/i);
   assert.deepEqual(result.errors, []);
+});
+
+test('prepares up to three items in parallel while keeping POSTs strictly sequential', async t => {
+  const ids = ['B000000001', 'B000000002', 'B000000003', 'B000000004', 'B000000005'];
+  let activeGets = 0, maxGets = 0, activePosts = 0, maxPosts = 0, reads = 0;
+  const postOrder = [];
+  const result = await boot(t, {
+    value: job(...ids.map(id => [id, 1])),
+    async fetchMock(url, options) {
+      if (url === cart) return page(reads++ ? cartPage(...ids.map(id => [id, 1])) : cartPage(), url);
+      if (options.method === 'POST') {
+        activePosts++;
+        maxPosts = Math.max(maxPosts, activePosts);
+        postOrder.push(options.body.get('ASIN'));
+        await new Promise(resolve => setTimeout(resolve, 10));
+        activePosts--;
+        return { ok: true };
+      }
+      activeGets++;
+      maxGets = Math.max(maxGets, activeGets);
+      await new Promise(resolve => setTimeout(resolve, 25));
+      activeGets--;
+      const id = url.slice(-10);
+      return page(listing(id), url);
+    },
+  });
+  assert.equal(maxGets, 3, 'prepareItem should run up to 3 listings concurrently');
+  assert.equal(maxPosts, 1, 'add-to-cart POSTs must stay strictly sequential');
+  assert.deepEqual(postOrder, ids, 'POSTs preserve original cart item order');
+  assert.match(result.status, /all requested quantities verified/i);
+});
+
+test('Subscribe & Save guard picks one-time Add to Cart and rejects Subscribe & Save-only forms', async t => {
+  // Page with both an SNS accordion button and a one-time button uses the one-time form only.
+  let reads = 0;
+  const mixedHtml = `<div id="snsAccordionRowMiddle">${listing(notebook, { action: '/cart/add-to-cart' })}</div>
+    <div id="desktop_qualifiedBuyBox">${listing(notebook)}</div>`;
+  const mixed = await boot(t, {
+    value: job([notebook, 2]),
+    fetchMock(url, options) {
+      if (url === cart) return page(reads++ ? cartPage([notebook, 2]) : cartPage(), url);
+      if (options.method === 'POST') return { ok: true };
+      return page(mixedHtml, url);
+    },
+  });
+  assert.equal(mixed.calls.filter(c => c.method === 'POST').length, 1);
+  assert.match(mixed.status, /all requested quantities verified/i);
+
+  // SNS-only container is rejected without posting.
+  const snsContainer = `<div id="snsAccordionRowMiddle">${listing(notebook)}</div>`;
+  const rejected1 = await boot(t, {
+    value: job([notebook, 2]),
+    fetchMock: url => page(url === cart ? cartPage() : snsContainer, url),
+  });
+  assert.equal(rejected1.calls.filter(c => c.method === 'POST').length, 0);
+  assert.match(rejected1.panel.querySelector('li').textContent, /Subscribe & Save/i);
+
+  // Form with deliveryOption=sns is rejected without posting.
+  const snsField = listing(notebook).replace('</form>', '<input type="hidden" name="deliveryOption" value="sns"></form>');
+  const rejected2 = await boot(t, {
+    value: job([notebook, 2]),
+    fetchMock: url => page(url === cart ? cartPage() : snsField, url),
+  });
+  assert.equal(rejected2.calls.filter(c => c.method === 'POST').length, 0);
+  assert.match(rejected2.panel.querySelector('li').textContent, /Subscribe & Save/i);
+});
+
+test('prepareItem stops streaming product HTML early once the Add to Cart form closes', async t => {
+  let reads = 0, cancelled = false, chunksRead = 0;
+  const full = listing(notebook) + '<!-- trailing page -->'.repeat(5000);
+  const bytes = new TextEncoder().encode(full);
+  const chunkSize = 16384;
+  const result = await boot(t, {
+    value: job([notebook, 2]),
+    fetchMock(url, options) {
+      if (url === cart) return page(reads++ ? cartPage([notebook, 2]) : cartPage(), url);
+      if (options.method === 'POST') return { ok: true };
+      let pos = 0;
+      return {
+        url,
+        ok: true,
+        body: {
+          getReader: () => ({
+            async read() {
+              if (pos >= bytes.length) return { done: true, value: undefined };
+              chunksRead++;
+              const slice = bytes.slice(pos, pos + chunkSize);
+              pos += chunkSize;
+              return { done: false, value: slice };
+            },
+            async cancel() { cancelled = true; },
+          }),
+        },
+      };
+    },
+  });
+  assert.equal(cancelled, true, 'prepareItem stream should cancel after </form> + margin');
+  assert.ok(chunksRead < Math.ceil(bytes.length / chunkSize));
+  assert.match(result.status, /all requested quantities verified/i);
+});
+
+test('prepareItem stream cutoff skips an earlier Subscribe & Save form and reaches a later one-time form', async t => {
+  let reads = 0;
+  const full = `<div id="snsAccordionRowMiddle">${listing(notebook)}</div>` +
+    '<!-- filler between accordions -->'.repeat(2000) +
+    `<div id="desktop_qualifiedBuyBox">${listing(notebook)}</div>` +
+    '<!-- trailing page -->'.repeat(3000);
+  const bytes = new TextEncoder().encode(full);
+  const result = await boot(t, {
+    value: job([notebook, 2]),
+    fetchMock(url, options) {
+      if (url === cart) return page(reads++ ? cartPage([notebook, 2]) : cartPage(), url);
+      if (options.method === 'POST') return { ok: true };
+      let pos = 0;
+      return {
+        url,
+        ok: true,
+        body: {
+          getReader: () => ({
+            async read() {
+              if (pos >= bytes.length) return { done: true, value: undefined };
+              const slice = bytes.slice(pos, pos + 16384);
+              pos += 16384;
+              return { done: false, value: slice };
+            },
+            async cancel() {},
+          }),
+        },
+      };
+    },
+  });
+  assert.equal(result.calls.filter(c => c.method === 'POST').length, 1);
+  assert.match(result.status, /all requested quantities verified/i);
 });

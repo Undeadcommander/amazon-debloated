@@ -47,6 +47,8 @@ Until the store listings are live, install it manually:
 2. Open `chrome://extensions` or `edge://extensions`, turn on **Developer mode**, choose **Load unpacked**, and select the extracted folder.
 3. Refresh Bare. Search now runs live against Amazon US; product pages show photos, prices, ratings, highlights, and options; **Continue to Amazon** adds your cart quantities to your Amazon cart and verifies them.
 
+Bare keeps the pages it has fetched in your browser (IndexedDB, up to 300 entries) so repeat visits are instant: under 10 minutes old is used as is, up to 7 days old is shown immediately and refreshed in the background, and older is dropped. It also quietly warms product pages when you hover, press, touch or focus a product link (at most 2 at a time and 12 a minute, never on Save-Data). Product pages show Amazon's coupon line when there is one. `#/diagnostics` (linked from the footer) shows the bridge status, the last 20 requests (no queries or product numbers), and a **Clear cached Amazon data** button.
+
 Amazon can still require choosing an option or seller; use **View on Amazon** for those items. The local cart holds up to 50 distinct products and 99 units each.
 
 ## Verify

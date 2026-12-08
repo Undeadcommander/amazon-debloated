@@ -1,5 +1,7 @@
 import { STORAGE_KEY, MAX_ITEMS, MAX_QUANTITY, MAX_PRODUCTS, emptyState, normalizeState, isAsin, parseAsin, amazonProductUrl, amazonSearchUrl, cartSummary, filterProducts, imageUrl, snapshot, shell, cleanSearch, cleanProduct, cleanSuggestions, createCache, parseRoute, searchParams, searchHash, SORTS } from './core.js';
 import { createBridge } from './bridge.js';
+import { createStore, FRESH_MS } from './cache.js';
+import { diagnosticsHtml } from './diagnostics.js';
 
 const $ = selector => document.querySelector(selector);
 const main = $('#main');
@@ -37,9 +39,22 @@ let lastResults = null;
 let backHref = '#/';
 let currentProduct = null;
 let suggest = { items: [], active: -1, seq: 0, timer: 0 };
-const bridge = createBridge(window);
-const searchCache = createCache(30, 5 * 60 * 1000);
-const productCache = createCache(200, 2 * 60 * 1000);
+let syncTimer;
+const rawBridge = createBridge(window);
+const bridgeLog = []; // in memory only: type, duration and result; never queries or ASINs
+const bridge = { available: rawBridge.available, async request(type, payload, options) {
+  const t0 = Date.now();
+  let result = 'ok';
+  try { return await rawBridge.request(type, payload, options); }
+  catch (error) { result = error.code || 'unavailable'; throw error; }
+  finally { bridgeLog.push({ type, ms: Date.now() - t0, result }); if (bridgeLog.length > 20) bridgeLog.shift(); }
+} };
+const store = createStore(); // persistent stale-while-revalidate layer behind the two in-memory caches
+let cacheEpoch = 0;
+const searchCache = createCache(30, FRESH_MS);
+const productCache = createCache(200, FRESH_MS);
+const prefetching = new Map();
+const prefetchLog = [];
 const inflight = new Map();
 const once = (key, run) => { if (!inflight.has(key)) inflight.set(key, run().finally(() => inflight.delete(key))); return inflight.get(key); };
 const fail = code => Object.assign(new Error(code), { code });
@@ -165,13 +180,23 @@ function renderResults() {
 }
 
 // ---- Search ----
+/** The quiet one-line status under the page head. Reserved space, role="status", never takes focus. */
+function setSync(text, id, fade) {
+  if (id !== renderId) return;
+  clearTimeout(syncTimer);
+  const line = $('#sync');
+  if (!line) return;
+  line.textContent = text;
+  if (fade) syncTimer = setTimeout(() => { line.textContent = ''; }, 4000);
+}
+const PRICE_WARNING = 'Prices may have changed. Amazon confirms the price at checkout.';
 const skeleton = () => `<div class="grid" aria-hidden="true">${'<div class="product skeleton"><div class="product-art"></div><p class="sk-line short"></p><p class="sk-line"></p><p class="sk-line short"></p></div>'.repeat(8)}</div>`;
 
 function setupPrompt(text) {
   return `<div class="status" role="status"><p>${esc(text)}</p><div class="status-actions"><button class="button" data-action="setup">Set up Bare Bridge</button></div></div>`;
 }
 
-function renderSearch(id) {
+async function renderSearch(id) {
   const { q, page, sort } = searchParams(route().params);
   if (sponsoredFor !== q) { sponsoredFor = q; showSponsored = false; }
   if (bridgeState === 'no') {
@@ -179,24 +204,38 @@ function renderSearch(id) {
       <div class="status-actions solo">${external(q ? amazonSearchUrl(q) : AMAZON_HOME, 'Search on Amazon', 'button')}<button class="button secondary" data-action="setup">Set up Bare Bridge</button><button class="button secondary" data-action="import">${icon('plus')} Add a product link</button></div>`;
     return;
   }
-  main.innerHTML = `<section class="search-head">${searchForm(q)}</section><div id="search-body"></div>`;
+  main.innerHTML = `<section class="search-head">${searchForm(q)}</section><p id="sync" class="sync" role="status"></p><div id="search-body"></div>`;
   const body = $('#search-body');
   if (!q) { body.innerHTML = empty('What are you looking for?', 'Type a few words above. Results come straight from Amazon, without the noise.'); return; }
   const key = `${q.toLowerCase()}|${page}|${sort}`;
-  const hit = searchCache.get(key);
+  let hit = searchCache.get(key);
+  if (!hit) {
+    body.innerHTML = `<p class="sr-only" role="status">Searching Amazon…</p>${skeleton()}`;
+    const old = await store.get(`search:${key}`);
+    if (id !== renderId) return;
+    if (old) { searchCache.set(key, old.data, old.at); hit = searchCache.get(key); }
+  }
   if (hit) paintResults(hit.value, q, page, sort);
-  else body.innerHTML = `<p class="sr-only" role="status">Searching Amazon…</p>${skeleton()}`;
   if (hit?.fresh) return;
+  if (hit) setSync('Checking for updates…', id);
+  const epoch = cacheEpoch;
   once(`s:${key}`, async () => {
     const result = cleanSearch(await bridge.request('search', { q, page, sort }), q, page, sort);
     if (!result) throw fail('unavailable');
-    searchCache.set(key, result);
-    for (const item of result.items) { const known = productCache.get(item.id); if (!known || known.value.partial) productCache.set(item.id, { ...shell(item), partial: true }); }
+    if (epoch === cacheEpoch) {
+      searchCache.set(key, result);
+      void store.set(`search:${key}`, result);
+      for (const item of result.items) { const known = productCache.get(item.id); if (!known || known.value.partial) productCache.set(item.id, { ...shell(item), partial: true }); }
+    }
     return result;
-  }).then(result => { if (id === renderId) paintResults(result, q, page, sort); }, error => {
+  }).then(result => {
+    if (id !== renderId) return;
+    if (!hit || JSON.stringify(result) !== JSON.stringify(hit.value)) paintResults(result, q, page, sort);
+    if (hit) setSync('Updated just now', id, true);
+  }, error => {
     if (id !== renderId) return;
     if (error.code === 'no-bridge') { bridgeState = 'no'; render(); return; }
-    if (hit) { $('#search-body').insertAdjacentHTML('afterbegin', errorBlock(error.code, amazonSearchUrl(q))); return; }
+    if (hit) { setSync('', id); $('#search-body').insertAdjacentHTML('afterbegin', errorBlock(error.code, amazonSearchUrl(q))); return; }
     $('#search-body').innerHTML = errorBlock(error.code, amazonSearchUrl(q));
   });
 }
@@ -287,12 +326,12 @@ function variantsHtml(p) {
 function productHtml(p, status) {
   const mine = savedProduct(p.id);
   const openUrl = amazonProductUrl(p.id);
-  const statusHtml = !status ? '' : status.loading ? '<p class="status loading" role="status"><span class="spinner" aria-hidden="true"></span> Getting the latest from Amazon…</p>' : status.setup ? setupPrompt('Photos, details and live prices need the free Bare Bridge extension. What you saved still works.') : errorBlock(status.error, openUrl);
+  const statusHtml = !status ? '' : status.sync != null ? '' : status.loading ? '<p class="status loading" role="status"><span class="spinner" aria-hidden="true"></span> Getting the latest from Amazon…</p>' : status.setup ? setupPrompt('Photos, details and live prices need the free Bare Bridge extension. What you saved still works.') : errorBlock(status.error, openUrl);
   const image = p.images[0] ?? null;
   return `<a class="back" href="${esc(backHref)}">← ${backHref.startsWith('#/search') ? 'Results' : 'Browse products'}</a>${statusHtml}
   <section class="detail"><div class="gallery"><div class="${artClass(image)}" id="gallery-main">${image ? thumbBig(image, p.title) : thumb(null)}</div>${p.images.length > 1 ? `<div class="thumbs" role="group" aria-label="Product images">${p.images.map((img, i) => `<button class="thumb-btn" data-action="gallery" data-index="${i}" aria-label="Image ${i + 1} of ${p.images.length}" aria-pressed="${i === 0}">${thumb(img, 'thumb')}</button>`).join('')}</div>` : ''}</div>
   <div class="detail-info">${p.breadcrumbs.length ? `<p class="crumbs">${p.breadcrumbs.map(esc).join(' › ')}</p>` : ''}<span class="eyebrow muted">${esc(p.brand || 'Amazon US')}</span><h1>${esc(p.title)}</h1>${ratingHtml(p)}
-  <div class="price-row">${priceHtml(p, mine && p.buyable === null && p.price != null ? 'Price when saved' : '', 'big')}</div>
+  <div class="price-row">${priceHtml(p, mine && p.buyable === null && p.price != null ? 'Price when saved' : '', 'big')}${p.coupon ? `<span class="coupon">${esc(p.coupon)}</span>` : ''}</div><p id="sync" class="sync" role="status">${esc(status?.sync ?? '')}</p>
   ${p.availability ? `<p class="stock">${esc(p.availability)}</p>` : ''}${variantsHtml(p)}
   <div class="detail-actions"><button class="button" data-action="add-cart" data-id="${p.id}">${icon('plus')} Add to cart</button><button class="button secondary" data-action="save" data-id="${p.id}">${icon('bookmark')} Save to list</button></div>
   ${p.buyable === false ? '<p class="hint">Amazon may ask you to choose an option or seller on Amazon before this can be added to a cart.</p>' : ''}
@@ -317,28 +356,71 @@ function paintProduct(p, status) {
   document.title = `${p.title} — Bare`;
 }
 
-function renderProduct(asin, id) {
-  const hit = productCache.get(asin);
+async function renderProduct(asin, id) {
   const mine = savedProduct(asin);
-  const known = hit?.value ?? { ...shell(mine || { id: asin }), partial: true };
-  const fresh = hit?.fresh && !known.partial;
-  paintProduct(known, bridgeState === 'no' ? !mine && { setup: true } : fresh ? null : { loading: true });
-  if (bridgeState === 'no' || fresh) return;
-  once(`p:${asin}`, async () => {
-    const product = cleanProduct(await bridge.request('product', { asin }), asin);
-    if (!product) throw fail('unavailable');
-    productCache.set(asin, product);
-    return product;
-  }).then(product => {
+  const setup = !mine && { setup: true };
+  let hit = productCache.get(asin);
+  const shown = () => hit?.value ?? { ...shell(mine || { id: asin }), partial: true };
+  if (!hit || hit.value.partial) {
+    paintProduct(shown(), bridgeState === 'no' ? setup : { loading: true });
+    const old = await store.get(`product:${asin}`);
+    if (id !== renderId) return;
+    if (old) { productCache.set(asin, old.data, old.at); hit = productCache.get(asin); }
+  }
+  const full = Boolean(hit) && !hit.value.partial;
+  const known = hit?.value;
+  if (full) paintProduct(known, hit.fresh ? null : { sync: bridgeState === 'no' ? PRICE_WARNING : 'Checking for updates…' });
+  if (bridgeState === 'no' || (full && hit.fresh)) return;
+  once(`p:${asin}`, () => loadProduct(asin)).then(product => {
     if (id !== renderId) return;
     refreshSaved(product);
-    paintProduct(product, null);
+    if (!full || JSON.stringify(product) !== JSON.stringify(known)) paintProduct(product, null);
+    if (full) setSync('Updated just now', id, true);
   }, error => {
     if (id !== renderId) return;
-    if (error.code === 'no-bridge') { bridgeState = 'no'; paintProduct(known, !mine && { setup: true }); return; }
-    paintProduct(known, { error: error.code });
+    if (error.code === 'no-bridge') { bridgeState = 'no'; if (full) setSync(PRICE_WARNING, id); else paintProduct(shown(), setup); return; }
+    if (full) setSync(PRICE_WARNING, id); else paintProduct(shown(), { error: error.code });
   });
 }
+
+async function fetchProduct(asin, low = false) {
+  const epoch = cacheEpoch;
+  const product = cleanProduct(await bridge.request('product', low ? { asin, priority: 'low' } : { asin }, low ? { timeout: 8000 } : undefined), asin);
+  if (!product) throw fail('unavailable');
+  if (epoch === cacheEpoch) {
+    productCache.set(asin, product);
+    void store.set(`product:${asin}`, product);
+  }
+  return product;
+}
+
+/** A page visit reuses a prefetch that is still in flight; if the prefetch failed it asks normally. */
+async function loadProduct(asin) { return (await prefetching.get(asin)) || fetchProduct(asin); }
+
+// ---- Prefetch: warm product pages on intent (hover, press, touch, focus). Best effort, always silent. ----
+function prefetch(asin) {
+  if (!isAsin(asin) || bridgeState !== 'yes' || navigator.connection?.saveData) return;
+  if (prefetching.has(asin) || inflight.has(`p:${asin}`) || prefetching.size >= 2) return;
+  const t = Date.now();
+  while (prefetchLog.length && t - prefetchLog[0] > 60000) prefetchLog.shift();
+  if (prefetchLog.length >= 12) return;
+  prefetching.set(asin, (async () => {
+    const hit = productCache.get(asin);
+    if (hit?.fresh && !hit.value.partial) return null;
+    const old = await store.get(`product:${asin}`);
+    if (old?.fresh) { productCache.set(asin, old.data, old.at); return null; }
+    prefetchLog.push(Date.now());
+    return await fetchProduct(asin, true);
+  })().catch(() => null).finally(() => prefetching.delete(asin)));
+}
+let hoverTimer;
+const productLink = event => event.target.closest?.('a[href^="#/product/"]')?.getAttribute('href').slice(10).toUpperCase();
+const intent = event => { const asin = productLink(event); if (asin) prefetch(asin); };
+document.addEventListener('pointerenter', event => { clearTimeout(hoverTimer); const asin = productLink(event); if (asin) hoverTimer = setTimeout(() => prefetch(asin), 120); }, true);
+document.addEventListener('pointerleave', () => clearTimeout(hoverTimer), true);
+document.addEventListener('pointerdown', intent, true);
+document.addEventListener('touchstart', intent, { capture: true, passive: true });
+document.addEventListener('focusin', intent);
 
 function refreshSaved(product) {
   const mine = savedProduct(product.id);
@@ -430,21 +512,39 @@ function showSetup() {
     <div class="form-actions"><button class="button" data-action="close-dialog">Done</button></div>`);
 }
 
+// ---- Diagnostics (#/diagnostics): local only, and free of queries and ASINs ----
+async function renderDiagnostics(id) {
+  const [ping, entries, estimate] = await Promise.all([
+    rawBridge.request('ping', {}, { timeout: 1500 }).catch(() => null),
+    store.count(),
+    Promise.resolve(navigator.storage?.estimate?.()).catch(() => null),
+  ]);
+  if (id === renderId) main.innerHTML = diagnosticsHtml({ ping, entries, estimate, persistent: store.persistent, log: bridgeLog }, esc);
+}
+
+async function clearCache() {
+  cacheEpoch++;
+  searchCache.clear(); productCache.clear();
+  await store.clear();
+}
+
 // ---- Rendering ----
 function render({ focus = false } = {}) {
   const id = ++renderId;
+  clearTimeout(syncTimer);
   suggest.items = [];
   const { path } = route();
   const list = currentList();
   const asin = path.match(/^\/product\/([A-Za-z0-9]{10})$/)?.[1]?.toUpperCase();
   const q = searchParams(route().params).q;
-  document.title = `${path === '/cart' ? 'Your cart' : path === '/lists' ? 'Your lists' : path === '/search' && q ? `${q} — search` : list?.name || 'Amazon, simplified'} — Bare`;
+  document.title = `${path === '/cart' ? 'Your cart' : path === '/diagnostics' ? 'Diagnostics' : path === '/lists' ? 'Your lists' : path === '/search' && q ? `${q} — search` : list?.name || 'Amazon, simplified'} — Bare`;
   if (path === '/search') { backHref = location.hash; }
   if (path === '/') renderHome();
   else if (path === '/search') renderSearch(id);
   else if (path === '/lists') renderLists();
   else if (list) renderList(list);
   else if (path === '/cart') renderCart();
+  else if (path === '/diagnostics') void renderDiagnostics(id);
   else if (asin) renderProduct(asin, id);
   else main.innerHTML = `<div class="page-head"><h1>Nothing here.</h1></div>${empty('This page has moved on.', 'The product or list may have been removed from this device.', '<a class="button" href="#/">Back to browsing</a>')}`;
   updateNav();
@@ -503,6 +603,7 @@ document.addEventListener('click', event => {
     if (image && big) { big.src = imageUrl(image, 'detail'); main.querySelectorAll('.thumb-btn').forEach(b => b.setAttribute('aria-pressed', String(b === button))); }
   }
   if (action === 'edit-product') importDialog(productById(id));
+  if (action === 'clear-cache') void clearCache().then(() => { if (route().path === '/diagnostics') render(); toast('Cached Amazon data cleared.'); });
   if (action === 'delete-all') {
     const n = state.products.length;
     openDialog('Delete all items?', `<p>This permanently removes all ${n} saved ${n === 1 ? 'product' : 'products'} and empties every list and your local cart on this device. This cannot be undone. Your list names and theme will stay. Your Amazon cart is unaffected.</p><p class="form-error" id="delete-all-error" role="alert"></p><div class="form-actions"><button class="button secondary" data-action="close-dialog">Cancel</button><button class="button accent" data-action="confirm-delete-all">Delete all items</button></div>`);
@@ -514,6 +615,7 @@ document.addEventListener('click', event => {
     catch { $('#delete-all-error').textContent = 'Could not save the deletion. Your items are still here. Allow device storage and try again.'; return; }
     state = cleared;
     storageProblem = false;
+    void clearCache();
     filters = { query: '' };
     dialog.close();
     history.replaceState(null, '', '#/');
