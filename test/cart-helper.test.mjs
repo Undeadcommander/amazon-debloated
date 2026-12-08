@@ -12,7 +12,7 @@ const items = [{ id: 'B012345678', quantity: 2 }, { id: 'B087654321', quantity: 
 const request = (type, payload = {}) => ({ type: 'bare:request', request: { type, payload } });
 const claim = { type: 'bare-cart:claim' };
 
-function launchWorker({ data, fetch: fetchImpl, permissions, session } = {}) {
+function launchWorker({ data, fetch: fetchImpl, permissions, session, manifest: reported = manifest } = {}) {
   const listeners = {};
   const on = key => ({ addListener: callback => { listeners[key] = callback; } });
   const storage = session ?? {};
@@ -21,7 +21,7 @@ function launchWorker({ data, fetch: fetchImpl, permissions, session } = {}) {
   const context = { URL, URLSearchParams, AbortSignal, setTimeout, Promise, JSON, Date, Math, Number, Array, Set, Map, Error, RegExp, Object,
     fetch: fetchImpl ?? (async () => { throw new Error('offline'); }),
     chrome: {
-      runtime: { id: EXTENSION_ID, onMessage: on('internal'), getManifest: () => manifest },
+      runtime: { id: EXTENSION_ID, onMessage: on('internal'), getManifest: () => reported },
       ...(permissions ? { permissions } : {}),
       storage: { session: {
         async get(key) { return { [key]: storage[key] }; },
@@ -87,6 +87,16 @@ test('the worker answers only top-level Bare pages listed in the manifest bridge
   assert.ok(!manifest.content_scripts.flatMap(script => script.matches).some(match => /localhost|127\.0\.0\.1/.test(match)),
     'Production manifest must not let local servers drive the extension');
   assert.equal(manifest.externally_connectable, undefined);
+});
+
+test('the Bare page allowlist also works with Firefox absolute script URLs', async () => {
+  const base = 'moz-extension://49c68bb1-d444-438b-bde1-cb13ae6540b0/';
+  const firefox = { ...manifest, content_scripts: manifest.content_scripts.map(script => ({ ...script, js: script.js.map(path => base + path) })) };
+  const helper = launchWorker({ manifest: firefox });
+  assert.deepEqual(await helper.send(request('ping'), bare), { ok: true, data: { ready: true, version: manifest.version } });
+  assert.equal(await helper.send(request('ping'), { ...bare, url: 'https://another.example/' }), undefined);
+  const lookalike = { ...manifest, content_scripts: [{ matches: ['https://bare-shop.pages.dev/*'], js: [base + 'not-bridge.js'] }] };
+  assert.equal(await launchWorker({ manifest: lookalike }).send(request('ping'), bare), undefined);
 });
 
 test('search and product requests are validated, deduplicated, cached, and parsed in the extension', async () => {

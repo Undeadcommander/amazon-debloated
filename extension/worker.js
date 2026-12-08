@@ -19,7 +19,8 @@ function matchPatternToRegExp(pattern) {
   return new RegExp(`^${match[1]}://${host}(?::\\d+)?${quote(match[3]).replace(/\*/g, '.*')}$`);
 }
 const barePatterns = (chrome.runtime.getManifest().content_scripts ?? [])
-  .filter(script => script.js?.includes('bridge.js'))
+  // Chrome reports script paths as written; Firefox reports them as absolute moz-extension:// URLs.
+  .filter(script => script.js?.some(path => path === 'bridge.js' || path.endsWith('/bridge.js')))
   .flatMap(script => script.matches)
   .map(matchPatternToRegExp)
   .filter(Boolean);

@@ -350,7 +350,7 @@ function refreshSaved(product) {
 // ---- Cart ----
 const transferReady = () => bridgeState === 'yes';
 const transferLabel = () => transferReady() ? `Continue to Amazon ${icon('external')}` : 'Set up Amazon transfer';
-const transferNote = () => transferReady() ? 'Adds these quantities to your existing Amazon cart. Review the cart on Amazon before paying.' : 'Automatic transfer uses the free Bare Bridge extension for desktop Chrome or Edge.';
+const transferNote = () => transferReady() ? 'Adds these quantities to your existing Amazon cart. Review the cart on Amazon before paying.' : 'Automatic transfer uses the free Bare Bridge extension for desktop Chrome, Edge, Brave or Firefox.';
 
 function renderCart() {
   const cart = state.cart.filter(c => productById(c.id));
