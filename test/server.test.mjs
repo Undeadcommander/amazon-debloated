@@ -1,10 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createAppServer } from '../server.mjs';
+import { packageExtension } from '../scripts/package-extension.mjs';
 import { once } from 'node:events';
 import { request } from 'node:http';
 
 test('server serves the app, compression, conditional requests, and safe paths', async t => {
+  // The ZIP is a build artifact (gitignored); build it so a clean checkout serves it too.
+  await packageExtension();
   const server = await createAppServer();
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
