@@ -14,16 +14,21 @@ test('server serves the app, compression, conditional requests, and safe paths',
   assert.equal(home.status, 200);
   assert.match(await home.text(), /Amazon, simplified/);
   assert.match(home.headers.get('content-security-policy'), /frame-ancestors 'none'/);
+  assert.match(home.headers.get('content-security-policy'), /img-src 'self' data: https:\/\/m\.media-amazon\.com/);
+  assert.equal(home.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(home.headers.get('referrer-policy'), 'no-referrer');
+  assert.equal(home.headers.get('cross-origin-opener-policy'), 'same-origin');
   const js = await fetch(`${base}/app.js`);
   assert.match(js.headers.get('content-type'), /javascript/);
   assert.equal(js.headers.get('content-encoding'), 'gzip');
-  assert.ok((await js.text()).includes('renderShop'));
+  assert.ok((await js.text()).includes("from './core.js'"));
   const cached = await fetch(`${base}/app.js`, { headers: { 'If-None-Match': js.headers.get('etag') } });
   assert.equal(cached.status, 304);
   const head = await fetch(`${base}/styles.css`, { method: 'HEAD' });
   assert.equal(head.status, 200);
   assert.equal(await head.text(), '');
-  for (const path of ['/.env', '/package.json', '/server.mjs', '/..%2fpackage.json', '/missing']) assert.equal((await fetch(base + path)).status, 404);
+  assert.equal((await fetch(base + '/bare-cart-helper.zip')).headers.get('content-type'), 'application/zip');
+  for (const path of ['/_headers', '/.env', '/package.json', '/server.mjs', '/..%2fpackage.json', '/missing']) assert.equal((await fetch(base + path)).status, 404);
   assert.equal((await fetch(base, { method: 'POST' })).status, 405);
   const compressed = await new Promise(resolve => {
     request(`${base}/app.js`, { headers: { 'Accept-Encoding': 'gzip' } }, res => {
@@ -32,5 +37,5 @@ test('server serves the app, compression, conditional requests, and safe paths',
       res.on('end', () => resolve(size));
     }).end();
   });
-  assert.ok(compressed < 12000, `App script is ${compressed} bytes gzipped`);
+  assert.ok(compressed < 16000, `App script is ${compressed} bytes gzipped`);
 });

@@ -1,0 +1,266 @@
+// Bare Bridge parsers: turn Amazon HTML documents into small, validated DTOs (see docs/bridge-protocol.md).
+// Pure functions over a DOM Document, shared by the offscreen document (Chromium), the event page
+// (Firefox) and the Node tests. Nothing here reads cookies, forms, tokens, or account details.
+(function (root) {
+  const ASIN = /^[A-Z0-9]{10}$/;
+  const IMAGE_ID = /^[A-Za-z0-9+%-]{6,40}$/;
+  const SORTS = ['', 'price-asc-rank', 'price-desc-rank', 'review-rank', 'date-desc-rank'];
+
+  const clean = value => String(value ?? '').replace(/\s+/g, ' ').trim();
+  const clip = (value, max) => {
+    const text = clean(value);
+    return text ? (text.length > max ? text.slice(0, max - 1).trimEnd() + '…' : text) : null;
+  };
+
+  // Visible text only: skips <script>, <style>, and <noscript> content that Amazon inlines everywhere.
+  function text(node) {
+    if (!node) return '';
+    let out = '';
+    const walk = current => {
+      for (const child of current.childNodes) {
+        if (child.nodeType === 3) out += child.nodeValue;
+        else if (child.nodeType === 1 && !/^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/i.test(child.tagName)) walk(child);
+      }
+    };
+    walk(node);
+    return clean(out);
+  }
+  const first = (scope, selectors) => {
+    for (const selector of selectors) {
+      for (const node of scope.querySelectorAll(selector)) {
+        const value = text(node);
+        if (value) return value;
+      }
+    }
+    return '';
+  };
+
+  function money(value) {
+    const match = clean(value).match(/\$\s?(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?/);
+    if (!match) return null;
+    const amount = Number(match[1].replace(/,/g, '') + '.' + (match[2] ?? '0').padEnd(2, '0'));
+    return Number.isFinite(amount) && amount >= 0 && amount < 1e7 ? amount : null;
+  }
+  function priceFrom(scope, selectors) {
+    for (const selector of selectors) {
+      for (const node of scope.querySelectorAll(selector)) {
+        const amount = money(text(node));
+        if (amount != null) return amount;
+      }
+    }
+    return null;
+  }
+  function rating(value) {
+    const match = clean(value).match(/(\d(?:\.\d)?) out of 5/);
+    const stars = match ? Number(match[1]) : NaN;
+    return stars >= 0 && stars <= 5 ? stars : null;
+  }
+  function count(value) {
+    const match = clean(value).replace(/[()]/g, '').match(/(\d[\d,]*(?:\.\d+)?)\s*(?:([KM])\b)?/i);
+    if (!match) return null;
+    const scale = { k: 1e3, m: 1e6 }[match[2]?.toLowerCase()] ?? 1;
+    const total = Math.round(Number(match[1].replace(/,/g, '')) * scale);
+    return Number.isSafeInteger(total) && total >= 0 ? total : null;
+  }
+  function imageId(url) {
+    const match = String(url ?? '').match(/^https:\/\/(?:m\.media-amazon\.com|images-na\.ssl-images-amazon\.com)\/images\/I\/([A-Za-z0-9+%-]{6,40})\./);
+    return match ? match[1] : null;
+  }
+
+  // ---- Page classification -------------------------------------------------------------------
+  // Returns an error code from the protocol, or null for a normal page. Never attempts to solve a challenge.
+  function detectBlock({ status, url, html }) {
+    let path = '';
+    try { path = new URL(url).pathname; } catch { /* keep empty */ }
+    if (path.startsWith('/ap/signin') || path.startsWith('/ap/cvf')) return 'signin';
+    if (status === 404) return 'not-found';
+    if (/bm-verify|\/_sec\/verify|validateCaptcha|captchacharacters|opfcaptcha/.test(html)) return 'verify';
+    if (status === 503 || status === 429) return 'busy';
+    if (status < 200 || status >= 300) return 'unavailable';
+    return null;
+  }
+
+  // ---- Search --------------------------------------------------------------------------------
+  function parseSearchCard(card) {
+    const asin = card.getAttribute('data-asin');
+    if (!ASIN.test(asin ?? '')) return null;
+    // The first <h2> on many cards is the brand; the real title is the heading inside the /dp/ link.
+    const brandHeading = card.querySelector('[data-cy="title-recipe"] .a-color-secondary h2');
+    const titleHeading = card.querySelector('[data-cy="title-recipe"] a h2') || card.querySelector('a h2') ||
+      [...card.querySelectorAll('h2')].find(heading => heading !== brandHeading);
+    const title = clip(titleHeading?.getAttribute('aria-label') || text(titleHeading), 300);
+    if (!title) return null;
+    const brand = brandHeading && brandHeading !== titleHeading ? clip(text(brandHeading), 80) : null;
+    const image = imageId(card.querySelector('img.s-image')?.getAttribute('src'));
+    const badgeNode = card.querySelector('.a-badge-text, .rio-badge-label [aria-label], .rio-badge-label');
+    const sponsored = card.classList.contains('AdHolder') ||
+      Boolean(card.querySelector('.puis-sponsored-label-text, .s-sponsored-label-text, a[href*="/sspa/click"]'));
+    return {
+      asin, title, brand,
+      price: priceFrom(card, ['[data-cy="price-recipe"] .a-price:not([data-a-strike]) .a-offscreen', '.a-price:not([data-a-strike]) .a-offscreen']),
+      listPrice: priceFrom(card, ['.a-price[data-a-strike] .a-offscreen']),
+      rating: rating(first(card, ['[data-cy="reviews-ratings-slot"]', '.a-icon-star-small .a-icon-alt', '.a-icon-alt'])),
+      reviews: count(first(card, ['[data-cy="reviews-block"] .s-underline-text', 'a[href*="customerReviews"] .s-underline-text'])),
+      image,
+      badge: clip(badgeNode?.getAttribute('aria-label') || text(badgeNode), 40),
+      sponsored,
+    };
+  }
+
+  function parseSearch(doc, { q = '', page = 1, sort = '' } = {}) {
+    const items = [];
+    const seen = new Set();
+    for (const card of doc.querySelectorAll('[data-component-type="s-search-result"][data-asin]')) {
+      const item = parseSearchCard(card);
+      if (!item || seen.has(item.asin)) continue;
+      seen.add(item.asin);
+      items.push(item);
+      if (items.length >= 60) break;
+    }
+    const next = doc.querySelector('.s-pagination-next');
+    const hasNext = Boolean(next && !next.classList.contains('s-pagination-disabled') && next.tagName === 'A');
+    return { q: String(q).slice(0, 200), page, sort: SORTS.includes(sort) ? sort : '', items, hasNext };
+  }
+
+  // ---- Product -------------------------------------------------------------------------------
+  // Extract a balanced {...} or [...] literal that follows `key` in an inline script, then JSON.parse it.
+  function jsonAfter(html, key, open, from = 0) {
+    const at = html.indexOf(key, from);
+    if (at < 0) return null;
+    const start = html.indexOf(open, at + key.length);
+    if (start < 0 || start - at > key.length + 8) return null;
+    const close = open === '{' ? '}' : ']';
+    let depth = 0, inString = false;
+    for (let i = start; i < html.length && i < start + 200000; i++) {
+      const c = html[i];
+      if (inString) {
+        if (c === '\\') i++;
+        else if (c === '"') inString = false;
+      } else if (c === '"') inString = true;
+      else if (c === open) depth++;
+      else if (c === close && --depth === 0) {
+        try { return JSON.parse(html.slice(start, i + 1)); } catch { return null; }
+      }
+    }
+    return null;
+  }
+
+  function productImages(doc, html) {
+    const ids = [];
+    const add = id => { if (id && IMAGE_ID.test(id) && !ids.includes(id) && ids.length < 10) ids.push(id); };
+    const landing = doc.querySelector('#landingImage, #imgBlkFront');
+    add(imageId(landing?.getAttribute('data-old-hires')) || imageId(landing?.getAttribute('src')));
+    const at = html.indexOf("'colorImages'");
+    if (at >= 0) {
+      const block = html.slice(at, at + 60000);
+      const end = block.indexOf("'colorToAsin'");
+      // Each gallery entry lists hiRes (may be null) before thumb/large; large can be a different, smaller image.
+      for (const match of (end > 0 ? block.slice(0, end) : block).matchAll(/\{"hiRes":(?:"(https:[^"]+)"|null),"thumb":"[^"]*","large":"(https:[^"]+)"/g)) {
+        add(imageId(match[1] ?? match[2]));
+      }
+    }
+    return ids;
+  }
+
+  function productVariants(doc, html) {
+    // Read both keys from the same twister data block, not from whatever "dimensions" appears first in the page.
+    const block = html.indexOf('"dimensionValuesDisplayData"');
+    if (block < 0) return null;
+    const map = jsonAfter(html, '"dimensionValuesDisplayData"', '{', block);
+    const nearby = Math.max(0, block - 20000);
+    const keysAt = html.lastIndexOf('"dimensions"', block) >= nearby ? html.lastIndexOf('"dimensions"', block) : html.indexOf('"dimensions"', block);
+    const keys = keysAt >= 0 && Math.abs(keysAt - block) < 20000 ? jsonAfter(html, '"dimensions"', '[', keysAt) : null;
+    if (!map || typeof map !== 'object' || !Array.isArray(keys) || !keys.length || keys.length > 4) return null;
+    const names = keys.map(key => {
+      const label = /^[a-z_]{1,40}$/.test(key) ? text(doc.querySelector(`#inline-twister-dim-title-${key}`)).split(':')[0] : '';
+      return clip(label || String(key).replace(/_name$/, '').replace(/_/g, ' ').replace(/\w/g, c => c.toUpperCase()), 40);
+    });
+    if (names.some(name => !name)) return null;
+    const options = [];
+    for (const [asin, values] of Object.entries(map)) {
+      if (!ASIN.test(asin) || !Array.isArray(values) || values.length !== names.length) continue;
+      options.push({ asin, values: values.map(value => clip(value, 80) ?? '') });
+      if (options.length >= 80) break;
+    }
+    return options.length > 1 ? { dimensions: names, options } : null;
+  }
+
+  function productDetails(doc) {
+    const rows = [];
+    const push = (label, value) => {
+      label = clip(label?.replace(/[:‎‏]/g, ''), 60);
+      value = clip(value?.replace(/\s*See more$/, '').replace(/[‎‏]/g, ''), 300);
+      if (label && value && !rows.some(([existing]) => existing === label) && rows.length < 12) rows.push([label, value]);
+    };
+    for (const row of doc.querySelectorAll('#productOverview_feature_div tr')) {
+      const cells = row.querySelectorAll('td');
+      if (cells.length >= 2) push(text(cells[0]), text(cells[1]));
+    }
+    for (const row of doc.querySelectorAll('#productDetails_techSpec_section_1 tr, #productDetails_detailBullets_sections1 tr')) {
+      push(text(row.querySelector('th')), text(row.querySelector('td')));
+    }
+    for (const item of doc.querySelectorAll('#detailBullets_feature_div li')) {
+      const spans = item.querySelectorAll('.a-list-item > span');
+      if (spans.length >= 2) push(text(spans[0]), text(spans[1]));
+    }
+    return rows.filter(([label]) => !/customer reviews|best sellers rank/i.test(label));
+  }
+
+  function parseProduct(doc, html, asin) {
+    const title = clip(text(doc.querySelector('#productTitle')), 300);
+    if (!title) return null;
+    const byline = text(doc.querySelector('#bylineInfo'));
+    const details = productDetails(doc);
+    const brand = clip(byline.replace(/^Visit the\s+/i, '').replace(/\s+Store$/i, '').replace(/^Brand:\s*/i, ''), 80) ??
+      details.find(([label]) => label === 'Brand')?.[1] ?? null;
+    // The first "price to pay" is the one-time price; skip per-unit prices and later accordion offers.
+    const priceSelectors = [
+      '#corePriceDisplay_desktop_feature_div .apex-pricetopay-value',
+      '#corePrice_feature_div .apex-pricetopay-value',
+      '#corePriceDisplay_desktop_feature_div .priceToPay',
+      '#corePrice_feature_div .a-price:not([data-a-strike]):not(.apex-priceperunit-value)',
+      '#corePrice_desktop .a-price:not([data-a-strike]):not(.apex-priceperunit-value)',
+      '#apex_desktop .a-price:not([data-a-strike]):not(.apex-priceperunit-value)',
+      '#tp_price_block_total_price_ww',
+    ];
+    let price = null;
+    for (const selector of priceSelectors) {
+      const node = doc.querySelector(selector);
+      price = money(text(node?.querySelector('.a-offscreen')) || text(node));
+      if (price != null) break;
+    }
+    let listPrice = priceFrom(doc, ['#corePriceDisplay_desktop_feature_div .apex-basisprice-value .a-offscreen', '.basisPrice .a-offscreen', '#corePrice_desktop .a-text-price[data-a-strike] .a-offscreen']);
+    if (listPrice != null && (price == null || listPrice <= price)) listPrice = null;
+
+    const bullets = [];
+    for (const node of doc.querySelectorAll('#feature-bullets li:not(#replacementPartsFitmentBullet) span.a-list-item, #productFactsDesktopExpander li span.a-list-item')) {
+      const bullet = clip(text(node), 500);
+      if (bullet && !bullets.includes(bullet) && bullets.length < 10) bullets.push(bullet);
+    }
+    const availabilityNode = doc.querySelector('#availability');
+    const availability = clip(first(doc, ['#availability > span', '#availability .a-color-success', '#availability .a-color-price', '#outOfStock .a-color-price']) || text(availabilityNode), 120);
+    const addButton = doc.querySelector('#add-to-cart-button');
+    const offer = name => clip(first(doc, [
+      `.offer-display-feature-text[offer-display-feature-name="desktop-${name}-info"] .offer-display-feature-text-message`,
+      `.offer-display-feature-text[offer-display-feature-name="desktop-${name}-info"]`,
+    ]), 80);
+
+    return {
+      asin, title, brand,
+      price, listPrice,
+      rating: rating(doc.querySelector('#acrPopover')?.getAttribute('title') || text(doc.querySelector('#acrPopover .a-icon-alt'))),
+      reviews: count(text(doc.querySelector('#acrCustomerReviewText'))),
+      images: productImages(doc, html),
+      bullets,
+      details,
+      breadcrumbs: [...doc.querySelectorAll('#wayfinding-breadcrumbs_feature_div li a')].map(node => clip(text(node), 60)).filter(Boolean).slice(0, 6),
+      availability,
+      buyable: Boolean(addButton && !addButton.disabled && addButton.getAttribute('name') === 'submit.add-to-cart'),
+      soldBy: offer('merchant'),
+      shipsFrom: offer('fulfiller'),
+      variants: productVariants(doc, html),
+    };
+  }
+
+  root.BareParse = { parseSearch, parseProduct, detectBlock, money, rating, count, imageId, text, SORTS, ASIN, IMAGE_ID };
+})(globalThis);

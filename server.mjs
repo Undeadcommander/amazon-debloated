@@ -1,31 +1,60 @@
 import { createServer } from 'node:http';
-import { readFile } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { resolve } from 'node:path';
+import { extname, join, relative, resolve, sep } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { createHash } from 'node:crypto';
 
-const assets = {
-  '/': ['index.html', 'text/html; charset=utf-8'],
-  '/index.html': ['index.html', 'text/html; charset=utf-8'],
-  '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
-  '/theme.js': ['theme.js', 'text/javascript; charset=utf-8'],
-  '/core.js': ['core.js', 'text/javascript; charset=utf-8'],
-  '/styles.css': ['styles.css', 'text/css; charset=utf-8'],
-  '/products.svg': ['products.svg', 'image/svg+xml'],
-  '/icons.svg': ['icons.svg', 'image/svg+xml'],
-  '/favicon.svg': ['favicon.svg', 'image/svg+xml'],
+const types = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.json': 'application/json; charset=utf-8',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
+  '.png': 'image/png',
+  '.zip': 'application/zip',
 };
+const publicDir = fileURLToPath(new URL('./public/', import.meta.url));
+
+// Serve every allowlisted file type under public/, so new assets never need a route table entry.
+async function publicFiles(dir = publicDir) {
+  const found = [];
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    if (entry.name.startsWith('.')) continue;
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) found.push(...await publicFiles(path));
+    else if (Object.hasOwn(types, extname(entry.name))) found.push(path);
+  }
+  return found;
+}
+
+// Reuse the Cloudflare Pages `_headers` rules for "/*" so local and production security headers match.
+async function edgeHeaders() {
+  const headers = [];
+  let inGlobalBlock = false;
+  for (const line of (await readFile(join(publicDir, '_headers'), 'utf8')).split(/\r?\n/)) {
+    if (!line.trim() || line.trimStart().startsWith('#')) continue;
+    if (!/^\s/.test(line)) { inGlobalBlock = line.trim() === '/*'; continue; }
+    const at = line.indexOf(':');
+    if (inGlobalBlock && at > 0) headers.push([line.slice(0, at).trim(), line.slice(at + 1).trim()]);
+  }
+  return headers;
+}
+
 export async function createAppServer() {
+  const securityHeaders = await edgeHeaders();
   const files = new Map();
-  for (const [path, [file, type]] of Object.entries(assets)) {
-    const body = await readFile(new URL(`./public/${file}`, import.meta.url));
-    files.set(path, { body, compressed: gzipSync(body), type, etag: `W/"${createHash('sha256').update(body).digest('hex').slice(0, 16)}"` });
+  for (const file of await publicFiles()) {
+    const body = await readFile(file);
+    const path = '/' + relative(publicDir, file).split(sep).join('/');
+    const type = types[extname(file)];
+    const entry = { body, compressed: gzipSync(body), type, etag: `W/"${createHash('sha256').update(body).digest('hex').slice(0, 16)}"` };
+    files.set(path, entry);
+    if (path === '/index.html') files.set('/', entry);
   }
   return createServer((req, res) => {
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Referrer-Policy', 'no-referrer');
-    res.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; font-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'");
+    for (const [name, value] of securityHeaders) res.setHeader(name, value);
     if (!['GET', 'HEAD'].includes(req.method)) { res.writeHead(405, { Allow: 'GET, HEAD' }); res.end(); return; }
     let path;
     try { path = new URL(req.url, 'http://localhost').pathname; } catch { res.writeHead(400); res.end(); return; }

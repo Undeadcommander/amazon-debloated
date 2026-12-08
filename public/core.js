@@ -1,7 +1,13 @@
 export const STORAGE_KEY = 'bare-shopping-v1';
 export const MAX_ITEMS = 50;
 export const MAX_QUANTITY = 99;
-export const emptyState = () => ({ products: [], lists: [{ id: 'saved', name: 'Saved for later', items: [] }], cart: [], samplesHidden: false });
+export const MAX_PRODUCTS = 1000;
+export const emptyState = () => ({ products: [], lists: [{ id: 'saved', name: 'Saved for later', items: [] }], cart: [] });
+
+const ASIN_RE = /^[A-Z0-9]{10}$/;
+const IMAGE_RE = /^[A-Za-z0-9+%-]{6,40}$/;
+export const isAsin = value => typeof value === 'string' && ASIN_RE.test(value);
+export const isImageId = value => typeof value === 'string' && IMAGE_RE.test(value);
 
 export function parseAsin(input) {
   const value = String(input).trim();
@@ -19,35 +25,52 @@ export function parseAsin(input) {
 export function amazonProductUrl(asin) { return `https://www.amazon.com/dp/${parseAsin(asin)}`; }
 export function amazonSearchUrl(query) { return `https://www.amazon.com/s?${new URLSearchParams({ k: query.trim() || 'everyday essentials' })}`; }
 
+const IMAGE_SIZES = { card: '_AC_UL320_', card2x: '_AC_UL640_', detail: '_AC_SL1000_', thumb: '_AC_US100_' };
+/** Builds an Amazon image URL from a validated ImageId. Raw URLs are never accepted. */
+export function imageUrl(id, kind = 'card') {
+  return isImageId(id) && IMAGE_SIZES[kind] ? `https://m.media-amazon.com/images/I/${id}.${IMAGE_SIZES[kind]}.jpg` : null;
+}
+
+// ---- Defensive value cleaners (stored state and bridge data share them) ----
+const str = (value, max) => typeof value === 'string' ? value.replace(/\s+/g, ' ').trim().slice(0, max) : '';
+const orNull = (value, max) => str(value, max) || null;
+const num = (value, max = 1000000) => typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= max ? value : null;
+const list = (value, max) => Array.isArray(value) ? value.slice(0, max) : [];
+
+/** A saved product is a small snapshot: it keeps working offline. */
+export function snapshot(p, note = '') {
+  return { id: p.id, title: str(p.title, 180) || `Amazon product ${p.id}`, brand: p.brand === 'Your product' ? null : orNull(p.brand, 80), price: num(p.price), image: isImageId(p.image) ? p.image : isImageId(p.images?.[0]) ? p.images[0] : null, note: String(note).slice(0, 500) };
+}
+
+/** A product-shaped object for views that only know a snapshot or a search card. */
+export function shell(p) {
+  return { id: p.id, title: str(p.title, 300) || `Amazon product ${p.id}`, brand: orNull(p.brand, 80), price: num(p.price), listPrice: num(p.listPrice), rating: num(p.rating, 5), reviews: num(p.reviews, 1e9), images: isImageId(p.image) ? [p.image] : [], bullets: [], details: [], breadcrumbs: [], availability: null, buyable: null, soldBy: null, shipsFrom: null, variants: null };
+}
+
 export function normalizeState(input) {
   if (!input || typeof input !== 'object') return emptyState();
   const products = [];
-  for (const p of (Array.isArray(input.products) ? input.products.slice(0, 1000) : [])) {
-    if (!p || typeof p.id !== 'string' || !/^[A-Z0-9]{10}$/.test(p.id) || products.some(x => x.id === p.id)) continue;
-    products.push({ id: p.id, title: String(p.title || `Amazon product ${p.id}`).slice(0, 180), brand: 'Your product', category: 'Imported', kind: 'package', price: typeof p.price === 'number' && Number.isFinite(p.price) && p.price >= 0 && p.price <= 1000000 ? p.price : null, note: String(p.note || '').slice(0, 500) });
+  for (const p of list(input.products, MAX_PRODUCTS)) {
+    if (!p || !isAsin(p.id) || products.some(x => x.id === p.id)) continue;
+    products.push(snapshot(p, typeof p.note === 'string' ? p.note : ''));
   }
-  const samplesHidden = input.samplesHidden === true;
-  const validId = id => typeof id === 'string' && (products.some(p => p.id === id) || (!samplesHidden && /^sample-[1-8]$/.test(id)));
+  const validId = id => typeof id === 'string' && products.some(p => p.id === id);
   const lists = [];
-  for (const l of (Array.isArray(input.lists) ? input.lists.slice(0, 100) : [])) {
+  for (const l of list(input.lists, 100)) {
     if (!l || typeof l.id !== 'string' || !/^[\w-]{1,60}$/.test(l.id) || lists.some(x => x.id === l.id)) continue;
-    lists.push({ id: l.id, name: String(l.name || 'Untitled list').slice(0, 60), items: [...new Set((Array.isArray(l.items) ? l.items : []).filter(validId))].slice(0, 1000) });
+    lists.push({ id: l.id, name: String(l.name || 'Untitled list').slice(0, 60), items: [...new Set(list(l.items, 1e6).filter(validId))].slice(0, 1000) });
   }
   const cart = [];
-  for (const c of (Array.isArray(input.cart) ? input.cart : [])) {
+  for (const c of list(input.cart, 1e6)) {
     if (!c || !validId(c.id) || cart.some(x => x.id === c.id) || cart.length >= MAX_ITEMS) continue;
     cart.push({ id: c.id, quantity: Math.min(MAX_QUANTITY, Math.max(1, Math.trunc(Number(c.quantity)) || 1)) });
   }
-  return { products, lists: lists.length ? lists : emptyState().lists, cart, samplesHidden };
+  return { products, lists: lists.length ? lists : emptyState().lists, cart };
 }
 
-export function filterProducts(products, { query = '', category = 'All', sort = 'default' } = {}) {
+export function filterProducts(products, { query = '' } = {}) {
   const terms = query.toLowerCase().trim().split(/\s+/).filter(Boolean);
-  const result = products.filter(p => (category === 'All' || p.category === category) && terms.every(term => `${p.title} ${p.brand} ${p.category} ${p.id} ${p.note || ''}`.toLowerCase().includes(term)));
-  if (sort === 'price-low') result.sort((a, b) => (a.price ?? Infinity) - (b.price ?? Infinity));
-  if (sort === 'price-high') result.sort((a, b) => (b.price ?? -Infinity) - (a.price ?? -Infinity));
-  if (sort === 'name') result.sort((a, b) => a.title.localeCompare(b.title));
-  return result;
+  return products.filter(p => terms.every(term => `${p.title} ${p.brand || ''} ${p.id} ${p.note || ''}`.toLowerCase().includes(term)));
 }
 
 export function cartSummary(cart, products) {
@@ -60,13 +83,78 @@ export function cartSummary(cart, products) {
   }, { count: 0, total: 0, unknown: 0 });
 }
 
-export const samples = [
-  { id: 'sample-1', title: 'Wireless over-ear headphones', brand: 'Sound, simplified', category: 'Electronics', kind: 'headphones', price: 79.99, note: 'A little less noise. A little more focus.' },
-  { id: 'sample-2', title: 'Everyday insulated bottle', brand: 'Take it with you', category: 'Home & kitchen', kind: 'bottle', price: 24.00, note: 'A reusable companion for your everyday routine.' },
-  { id: 'sample-3', title: 'Compact mechanical keyboard', brand: 'A better workspace', category: 'Electronics', kind: 'keyboard', price: 89.00, note: 'Everything you need, with a little more desk space.' },
-  { id: 'sample-4', title: 'Minimal canvas daypack', brand: 'Pack light', category: 'Everyday carry', kind: 'bag', price: 45.00, note: 'Room for the essentials, wherever the day goes.' },
-  { id: 'sample-5', title: 'Stoneware coffee mug', brand: 'Slow mornings', category: 'Home & kitchen', kind: 'mug', price: 18.00, note: 'A simple home for your morning coffee.' },
-  { id: 'sample-6', title: 'Adjustable reading lamp', brand: 'Light on demand', category: 'Home & kitchen', kind: 'lamp', price: 39.99, note: 'A warm pool of light for your favorite corner.' },
-  { id: 'sample-7', title: 'Pocket notebook, set of 3', brand: 'Make a little space', category: 'Office', kind: 'notebook', price: 12.00, note: 'For ideas that deserve a place off-screen.' },
-  { id: 'sample-8', title: 'Portable wireless speaker', brand: 'Good company', category: 'Electronics', kind: 'speaker', price: 49.99, note: 'A small soundtrack for the everyday.' },
-].map(p => ({ ...p, sample: true }));
+// ---- Bridge DTO validation ----
+export function cleanItem(raw) {
+  if (!raw || typeof raw !== 'object' || !isAsin(raw.asin)) return null;
+  const title = str(raw.title, 300);
+  if (!title) return null;
+  const reviews = num(raw.reviews, 1e9);
+  return { id: raw.asin, title, brand: orNull(raw.brand, 80), price: num(raw.price), listPrice: num(raw.listPrice), rating: num(raw.rating, 5), reviews: reviews == null ? null : Math.round(reviews), image: isImageId(raw.image) ? raw.image : null, badge: orNull(raw.badge, 40), sponsored: raw.sponsored === true };
+}
+
+export function cleanSearch(raw, q = '', page = 1, sort = '') {
+  if (!raw || typeof raw !== 'object' || !Array.isArray(raw.items)) return null;
+  return { q, page, sort, items: raw.items.slice(0, 100).map(cleanItem).filter(Boolean), hasNext: raw.hasNext === true };
+}
+
+export function cleanProduct(raw, expected) {
+  if (!raw || typeof raw !== 'object' || !isAsin(raw.asin) || (expected && raw.asin !== expected)) return null;
+  const title = str(raw.title, 300);
+  if (!title) return null;
+  let variants = null;
+  const v = raw.variants;
+  if (v && Array.isArray(v.dimensions) && Array.isArray(v.options)) {
+    const dimensions = v.dimensions.slice(0, 6).map(d => str(d, 40));
+    const options = v.options.slice(0, 80).filter(o => o && isAsin(o.asin) && Array.isArray(o.values) && o.values.length === dimensions.length).map(o => ({ asin: o.asin, values: o.values.map(x => str(x, 80)) }));
+    if (dimensions.length && dimensions.every(Boolean) && options.length) variants = { dimensions, options };
+  }
+  return {
+    id: raw.asin, title, brand: orNull(raw.brand, 80), price: num(raw.price), listPrice: num(raw.listPrice), rating: num(raw.rating, 5), reviews: num(raw.reviews, 1e9),
+    images: list(raw.images, 10).filter(isImageId),
+    bullets: list(raw.bullets, 10).map(b => str(b, 500)).filter(Boolean),
+    details: list(raw.details, 12).filter(d => Array.isArray(d)).map(([k, x]) => [str(k, 80), str(x, 300)]).filter(([k, x]) => k && x),
+    breadcrumbs: list(raw.breadcrumbs, 6).map(c => str(c, 80)).filter(Boolean),
+    availability: orNull(raw.availability, 120), buyable: raw.buyable === true, soldBy: orNull(raw.soldBy, 120), shipsFrom: orNull(raw.shipsFrom, 120), variants,
+  };
+}
+
+export function cleanSuggestions(raw) {
+  const items = Array.isArray(raw?.suggestions) ? raw.suggestions : [];
+  return [...new Set(items.map(s => str(s, 200)).filter(Boolean))].slice(0, 8);
+}
+
+// ---- Routing ----
+export const SORTS = [['', 'Featured'], ['price-asc-rank', 'Price: low to high'], ['price-desc-rank', 'Price: high to low'], ['review-rank', 'Avg. customer review'], ['date-desc-rank', 'Newest arrivals']];
+export function parseRoute(hash) {
+  const [path, query = ''] = (String(hash).replace(/^#/, '') || '/').split('?');
+  return { path: path || '/', params: new URLSearchParams(query) };
+}
+export function searchParams(params) {
+  const sort = params.get('sort') || '';
+  const page = Math.trunc(Number(params.get('page'))) || 1;
+  return { q: (params.get('q') || '').trim().slice(0, 200), page: Math.min(100, Math.max(1, page)), sort: SORTS.some(([value]) => value === sort) ? sort : '' };
+}
+export function searchHash(q, page = 1, sort = '') {
+  const params = new URLSearchParams({ q });
+  if (page > 1) params.set('page', String(page));
+  if (sort) params.set('sort', sort);
+  return `#/search?${params}`;
+}
+
+// ---- Small LRU cache with freshness (stale entries are still returned, flagged) ----
+export function createCache(max, ttl, now = () => Date.now()) {
+  const map = new Map();
+  return {
+    get(key) {
+      const entry = map.get(key);
+      if (!entry) return null;
+      map.delete(key); map.set(key, entry);
+      return { value: entry.value, fresh: now() - entry.at < ttl };
+    },
+    set(key, value) {
+      map.delete(key); map.set(key, { value, at: now() });
+      if (map.size > max) map.delete(map.keys().next().value);
+    },
+    get size() { return map.size; },
+  };
+}

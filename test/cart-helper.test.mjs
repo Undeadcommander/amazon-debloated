@@ -4,64 +4,149 @@ import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 
 const worker = await readFile(new URL('../extension/worker.js', import.meta.url), 'utf8');
-const bare = { url: 'https://undeadcommander.github.io/amazon-debloated/#/cart', frameId: 0 };
-const amazon = { url: 'https://www.amazon.com/gp/cart/view.html', tab: { id: 7 }, frameId: 0 };
-const job = { type: 'bare-cart:open', items: [{ id: 'B012345678', quantity: 2 }, { id: 'B087654321', quantity: 3 }] };
+const manifest = JSON.parse(await readFile(new URL('../extension/manifest.json', import.meta.url), 'utf8'));
+const EXTENSION_ID = 'bare-bridge-test';
+const bare = { id: EXTENSION_ID, url: 'https://undeadcommander.github.io/amazon-debloated/#/cart', frameId: 0, tab: { id: 3 } };
+const amazon = { id: EXTENSION_ID, url: 'https://www.amazon.com/gp/cart/view.html', tab: { id: 7 }, frameId: 0 };
+const items = [{ id: 'B012345678', quantity: 2 }, { id: 'B087654321', quantity: 3 }];
+const request = (type, payload = {}) => ({ type: 'bare:request', request: { type, payload } });
 const claim = { type: 'bare-cart:claim' };
 
-function launchWorker() {
+function launchWorker({ data, fetch: fetchImpl, permissions, session } = {}) {
   const listeners = {};
   const on = key => ({ addListener: callback => { listeners[key] = callback; } });
-  const storage = {};
+  const storage = session ?? {};
   const tabs = [];
-  runInNewContext(worker, { URL, chrome: {
-    runtime: { onMessageExternal: on('external'), onMessage: on('internal') },
-    storage: { session: {
-      async get(key) { return { [key]: storage[key] }; },
-      async set(values) { Object.assign(storage, structuredClone(values)); },
-      async remove(key) { delete storage[key]; },
-    } },
-    tabs: {
-      onRemoved: on('removed'),
-      async create({ url }) { tabs.push(url); return { id: 7 }; },
-      async update(id, { url }) {
-        assert.equal(id, 7);
-        assert.ok(storage['bare-cart:7'], 'The job must be ready before Amazon loads');
-        tabs.push(url);
+  const calls = [];
+  const context = { URL, URLSearchParams, AbortSignal, setTimeout, Promise, JSON, Date, Math, Number, Array, Set, Map, Error, RegExp, Object,
+    fetch: fetchImpl ?? (async () => { throw new Error('offline'); }),
+    chrome: {
+      runtime: { id: EXTENSION_ID, onMessage: on('internal'), getManifest: () => manifest },
+      ...(permissions ? { permissions } : {}),
+      storage: { session: {
+        async get(key) { return { [key]: storage[key] }; },
+        async set(values) { Object.assign(storage, structuredClone(values)); },
+        async remove(key) { delete storage[key]; },
+      } },
+      tabs: {
+        onRemoved: on('removed'),
+        async create({ url }) { tabs.push(url); return { id: 7 }; },
+        async update(id, { url }) {
+          assert.equal(id, 7);
+          assert.ok(storage['bare-cart:7'], 'The job must be ready before Amazon loads');
+          tabs.push(url);
+        },
+        async remove() {},
       },
-      async remove() {},
-    },
-  } });
-  const send = (key, message, sender) => new Promise(resolve => {
-    if (!listeners[key](message, sender, reply => resolve(structuredClone(reply)))) resolve(undefined);
+    } };
+  // Firefox-style background: parsing happens in-process through BareData.
+  if (data) context.BareData = { async fetchAndParse(kind, params) { calls.push([kind, params]); return data(kind, params); } };
+  context.globalThis = context;
+  runInNewContext(worker, context);
+  const send = (message, sender) => new Promise(resolve => {
+    if (!listeners.internal(message, sender, reply => resolve(structuredClone(reply)))) resolve(undefined);
   });
-  return { send, tabs, close: () => listeners.removed(7) };
+  return { send, tabs, calls, storage, close: () => listeners.removed(7) };
 }
 
 test('only the opened Amazon cart can claim the quantities and it can claim them once', async () => {
   const helper = launchWorker();
-  assert.deepEqual(await helper.send('external', job, bare), { opened: true });
+  assert.deepEqual(await helper.send(request('cart:open', { items }), bare), { ok: true, data: { opened: true } });
   assert.deepEqual(helper.tabs, ['about:blank', amazon.url]);
-  assert.equal(await helper.send('internal', claim, { ...amazon, tab: { id: 8 } }), null);
-  assert.equal(await helper.send('internal', claim, { ...amazon, url: 'https://www.amazon.com/cart/add-to-cart' }), undefined);
-  const replies = await Promise.all([helper.send('internal', claim, amazon), helper.send('internal', claim, amazon)]);
-  assert.deepEqual(replies.filter(Boolean), [{ items: job.items }]);
-  assert.equal(await helper.send('internal', claim, amazon), null);
-  await helper.send('external', job, bare);
+  assert.equal(await helper.send(claim, { ...amazon, tab: { id: 8 } }), null);
+  assert.equal(await helper.send(claim, { ...amazon, url: 'https://www.amazon.com/cart/add-to-cart' }), undefined);
+  assert.equal(await helper.send(claim, { ...amazon, id: 'another-extension' }), undefined);
+  const replies = await Promise.all([helper.send(claim, amazon), helper.send(claim, amazon)]);
+  assert.deepEqual(replies.filter(Boolean), [{ items }]);
+  assert.equal(await helper.send(claim, amazon), null);
+  await helper.send(request('cart:open', { items }), bare);
   helper.close();
-  assert.equal(await helper.send('internal', claim, amazon), null);
+  assert.equal(await helper.send(claim, amazon), null);
 });
 
-test('the worker rejects other pages, embedded frames, and invalid cart payloads', async () => {
+test('the worker answers only top-level Bare pages listed in the manifest bridge script', async () => {
   const helper = launchWorker();
   for (const sender of [
     { ...bare, url: 'https://another.example/amazon-debloated/' },
     { ...bare, url: 'https://undeadcommander.github.io/another-app/' },
+    { ...bare, url: 'http://127.0.0.1:3000/' },
     { ...bare, origin: 'https://another.example' },
     { ...bare, frameId: 1 },
-  ]) assert.equal(await helper.send('external', job, sender), undefined);
-  for (const items of [[], [{ id: 'sample-1', quantity: 1 }], [{ id: 'B012345678', quantity: 0 }], [job.items[0], job.items[0]]]) {
-    assert.deepEqual(await helper.send('external', { ...job, items }, bare), { opened: false });
+    { ...bare, id: 'another-extension' },
+    { ...bare, tab: undefined },
+  ]) assert.equal(await helper.send(request('ping'), sender), undefined);
+  assert.deepEqual(await helper.send(request('ping'), bare), { ok: true, data: { ready: true, version: manifest.version } });
+  for (const bad of [[], [{ id: 'sample-1', quantity: 1 }], [{ id: 'B012345678', quantity: 0 }], [items[0], items[0]]]) {
+    assert.deepEqual(await helper.send(request('cart:open', { items: bad }), bare), { ok: false, error: 'bad-request' });
   }
   assert.deepEqual(helper.tabs, []);
+  assert.ok(!manifest.content_scripts.flatMap(script => script.matches).some(match => /localhost|127\.0\.0\.1/.test(match)),
+    'Production manifest must not let local servers drive the extension');
+  assert.equal(manifest.externally_connectable, undefined);
+});
+
+test('search and product requests are validated, deduplicated, cached, and parsed in the extension', async () => {
+  const helper = launchWorker({ data: (kind, params) => kind === 'search'
+    ? { q: params.q, page: params.page, sort: params.sort, items: [], hasNext: false }
+    : { asin: params.asin, title: 'Lamp' } });
+  for (const bad of [request('search', { q: '' }), request('search', { q: 'x'.repeat(201) }), request('search', { q: 'lamp', page: 0 }),
+    request('search', { q: 'lamp', sort: 'evil' }), request('product', { asin: 'not-an-asin' }), request('nope')]) {
+    assert.deepEqual(await helper.send(bad, bare), { ok: false, error: 'bad-request' });
+  }
+  const [a, b] = await Promise.all([
+    helper.send(request('search', { q: '  desk   lamp ', page: 2, sort: 'price-asc-rank' }), bare),
+    helper.send(request('search', { q: 'desk lamp', page: 2, sort: 'price-asc-rank' }), bare),
+  ]);
+  assert.deepEqual(a, { ok: true, data: { q: 'desk lamp', page: 2, sort: 'price-asc-rank', items: [], hasNext: false } });
+  assert.deepEqual(b, a);
+  await helper.send(request('search', { q: 'desk lamp', page: 2, sort: 'price-asc-rank' }), bare);
+  assert.equal(helper.calls.length, 1, 'concurrent and repeated searches share one Amazon fetch');
+  assert.deepEqual(await helper.send(request('product', { asin: 'B012345678' }), bare), { ok: true, data: { asin: 'B012345678', title: 'Lamp' } });
+});
+
+test('a verification page opens the circuit breaker instead of retrying Amazon', async () => {
+  let attempts = 0;
+  const helper = launchWorker({ data: () => {
+    attempts++;
+    throw Object.assign(new Error('verify'), { code: 'verify' });
+  } });
+  assert.deepEqual(await helper.send(request('product', { asin: 'B012345678' }), bare), { ok: false, error: 'verify' });
+  assert.deepEqual(await helper.send(request('search', { q: 'lamp' }), bare), { ok: false, error: 'verify' });
+  assert.equal(attempts, 1);
+});
+
+test('suggestions are fetched without cookies and cleaned', async () => {
+  const seen = [];
+  const helper = launchWorker({ fetch: async (url, options) => {
+    seen.push([url, options.credentials]);
+    return { ok: true, json: async () => ({ suggestions: [{ value: 'usb c cable' }, { value: 'usb c cable' }, { value: '  usb   c hub ' }, { nope: 1 }] }) };
+  } });
+  assert.deepEqual(await helper.send(request('suggest', { q: 'usb c' }), bare), { ok: true, data: { q: 'usb c', suggestions: ['usb c cable', 'usb c hub'] } });
+  assert.match(seen[0][0], /^https:\/\/completion\.amazon\.com\/api\/2017\/suggestions\?mid=ATVPDKIKX0DER&alias=aps&prefix=usb\+c/);
+  assert.equal(seen[0][1], 'omit');
+});
+
+test('a success clears the breaker, and an active backoff survives a worker restart', async () => {
+  let mode = 'verify';
+  const data = () => { if (mode === 'verify') throw Object.assign(new Error('verify'), { code: 'verify' }); return { asin: 'B012345678', title: 'Lamp' }; };
+  const first = launchWorker({ data });
+  assert.deepEqual(await first.send(request('product', { asin: 'B012345678' }), bare), { ok: false, error: 'verify' });
+  // A restarted worker reads the saved backoff and does not hit Amazon again.
+  const restarted = launchWorker({ data, session: first.storage });
+  assert.deepEqual(await restarted.send(request('product', { asin: 'B012345678' }), bare), { ok: false, error: 'verify' });
+  assert.equal(restarted.calls.length, 0);
+  // Once the backoff ends, one success fully clears it.
+  first.storage['bare-breaker'].until = 0;
+  mode = 'ok';
+  const later = launchWorker({ data, session: first.storage });
+  assert.equal((await later.send(request('product', { asin: 'B012345678' }), bare)).ok, true);
+  assert.deepEqual(first.storage['bare-breaker'], { until: 0, code: null, strikes: 0 });
+});
+
+test('withheld Amazon host access is reported as permission, without tripping the breaker', async () => {
+  const helper = launchWorker({ data: () => ({ asin: 'B012345678', title: 'Lamp' }), permissions: { contains: async () => false } });
+  assert.deepEqual(await helper.send(request('product', { asin: 'B012345678' }), bare), { ok: false, error: 'permission' });
+  assert.deepEqual(await helper.send(request('suggest', { q: 'lamp' }), bare), { ok: false, error: 'permission' });
+  assert.equal(helper.calls.length, 0);
+  assert.equal(helper.storage['bare-breaker'], undefined);
 });

@@ -1,0 +1,114 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import test from 'node:test';
+import { runInThisContext } from 'node:vm';
+import { JSDOM } from 'jsdom';
+
+runInThisContext(await readFile(new URL('../extension/parse.js', import.meta.url), 'utf8'));
+const { parseSearch, parseProduct, detectBlock, money, count, rating } = globalThis.BareParse;
+const fixture = name => readFile(new URL(`./fixtures/${name}`, import.meta.url), 'utf8');
+const documentOf = html => new JSDOM(html).window.document;
+// Snapshots from live Amazon US pages (Dec 2026), trimmed to the parts the parser reads.
+
+test('search cards become clean DTOs with real titles, not brand headings', async () => {
+  const result = parseSearch(documentOf(await fixture('search.html')), { q: 'anker usb c cable', page: 1, sort: '' });
+  assert.equal(result.items.length, 4);
+  assert.equal(result.hasNext, true);
+  assert.deepEqual(result.items[0], {
+    asin: 'B088NRLMPV', title: 'USB C to USB C Cable, 60W Fast Charging Cable (2-Pack, 6 ft, Black)', brand: 'Anker',
+    price: 9.99, listPrice: null, rating: 4.7, reviews: 92800, image: '71k0d1eTetL', badge: 'Overall Pick', sponsored: false,
+  });
+  assert.equal(result.items[2].listPrice, 34.99);
+  const unpriced = result.items[3];
+  assert.equal(unpriced.brand, null);
+  assert.equal(unpriced.price, null);
+  assert.match(unpriced.title, /^Baratza Encore/);
+});
+
+test('sponsored cards are flagged and malformed cards are dropped', () => {
+  const card = (asin, extra = '', cls = '') => `<div data-component-type="s-search-result" data-asin="${asin}" class="${cls}">
+    <div data-cy="title-recipe"><a href="/dp/${asin}"><h2 aria-label="Thing ${asin}"><span>Thing</span></h2></a></div>${extra}</div>`;
+  const doc = documentOf(card('B000000001', '<span class="puis-sponsored-label-text">Sponsored</span>') + card('B000000002', '', 'AdHolder') +
+    card('B000000003') + card('B000000003') + card('bad"asin') + '<div data-component-type="s-search-result" data-asin="B000000004"></div>');
+  const { items, hasNext } = parseSearch(doc, { q: 'x', sort: 'evil' });
+  assert.deepEqual(items.map(item => [item.asin, item.sponsored]), [['B000000001', true], ['B000000002', true], ['B000000003', false]]);
+  assert.equal(hasNext, false);
+  assert.equal(parseSearch(doc, { q: 'x', sort: 'evil' }).sort, '');
+});
+
+test('product pages yield price, gallery, bullets, details, seller, and variants', async () => {
+  const html = await fixture('product.html');
+  const product = parseProduct(documentOf(html), html, 'B088NRLMPV');
+  assert.equal(product.title, 'Anker USB C to USB C Cable, 60W Fast Charging Cable (2-Pack, 6 ft, Black)');
+  assert.equal(product.brand, 'Anker');
+  assert.equal(product.price, 9.99, 'uses the one-time price, not the per-unit or accordion prices');
+  assert.equal(product.listPrice, null);
+  assert.equal(product.rating, 4.7);
+  assert.equal(product.reviews, 92809);
+  assert.deepEqual(product.images.slice(0, 3), ['71k0d1eTetL', '71uYJy6BgzL', '51aEEE7pdHL']);
+  assert.ok(product.images.every(id => /^[A-Za-z0-9+%-]{6,40}$/.test(id)));
+  assert.equal(product.bullets.length, 6);
+  assert.deepEqual(product.details[0], ['Brand', 'Anker']);
+  assert.ok(product.details.every(([, value]) => !/function|P\.when/.test(value)), 'inline scripts never leak into text');
+  assert.deepEqual(product.breadcrumbs.at(-1), 'USB Cables');
+  assert.equal(product.availability, 'In Stock');
+  assert.equal(product.buyable, true);
+  assert.equal(product.soldBy, 'AnkerDirect');
+  assert.equal(product.shipsFrom, 'Amazon');
+  assert.deepEqual(product.variants.dimensions, ['Color', 'Size', 'Total product quantity']);
+  assert.ok(product.variants.options.some(option => option.asin === 'B088NRLMPV'));
+  assert.ok(product.variants.options.every(option => option.values.length === 3));
+});
+
+test('account details, tokens, and form fields never reach the DTO (canary)', async () => {
+  const canaries = `<div id="nav-global-location-slot"><span id="glow-ingress-line1">Deliver to Jane Canary</span><span id="glow-ingress-line2">Seattle 98101</span></div>
+    <span id="nav-link-accountList-nav-line-1">Hello, Jane Canary</span>
+    <form id="addToCart"><input type="hidden" name="anti-csrftoken-a2z" value="CANARY-CSRF-TOKEN"><input type="hidden" name="offerListingID" value="CANARY-OFFER">
+    <input type="hidden" name="session-id" value="CANARY-SESSION"></form><div id="recently-viewed">Your orders: CANARY-ORDER</div>`;
+  const html = (await fixture('product.html')).replace('<body>', `<body>${canaries}`);
+  const serialized = JSON.stringify(parseProduct(documentOf(html), html, 'B088NRLMPV'));
+  for (const secret of ['Jane', '98101', 'CANARY', 'csrf', 'session']) assert.ok(!serialized.includes(secret), `DTO leaked ${secret}`);
+  const searchHtml = (await fixture('search.html')).replace('<body>', `<body>${canaries}`);
+  const searchSerialized = JSON.stringify(parseSearch(documentOf(searchHtml), { q: 'x' }));
+  for (const secret of ['Jane', '98101', 'CANARY']) assert.ok(!searchSerialized.includes(secret), `Search DTO leaked ${secret}`);
+});
+
+test('product pages without a title or buy box degrade safely', () => {
+  assert.equal(parseProduct(documentOf('<p>Nothing</p>'), '', 'B000000001'), null);
+  const html = '<span id="productTitle">Old speaker</span><div id="availability"><span>Currently unavailable.</span></div>';
+  const product = parseProduct(documentOf(html), html, 'B000000001');
+  assert.equal(product.buyable, false);
+  assert.equal(product.price, null);
+  assert.equal(product.variants, null);
+  assert.equal(product.availability, 'Currently unavailable.');
+});
+
+test('blocked pages are classified and never treated as results', () => {
+  const ok = { status: 200, url: 'https://www.amazon.com/s?k=lamp', html: '<html>results</html>' };
+  assert.equal(detectBlock(ok), null);
+  assert.equal(detectBlock({ ...ok, html: '<meta http-equiv="refresh" content="5; URL=\'/s?k=lamp&bm-verify=AAQ\'">' }), 'verify');
+  assert.equal(detectBlock({ ...ok, html: '<form action="/errors/validateCaptcha">' }), 'verify');
+  assert.equal(detectBlock({ ...ok, url: 'https://www.amazon.com/ap/signin?openid=x' }), 'signin');
+  assert.equal(detectBlock({ ...ok, status: 404 }), 'not-found');
+  assert.equal(detectBlock({ ...ok, status: 503 }), 'busy');
+  assert.equal(detectBlock({ ...ok, status: 500 }), 'unavailable');
+});
+
+test('numbers are parsed strictly', () => {
+  assert.equal(money('$1,099.00'), 1099);
+  assert.equal(money('$9.9'), 9.9);
+  assert.equal(money('$1000.00'), 1000);
+  assert.equal(money('$1234.56'), 1234.56);
+  assert.equal(money('Price on request'), null);
+  assert.equal(count('(92.8K)'), 92800);
+  assert.equal(count('(1,036,450)'), 1036450);
+  assert.equal(count('500 meters'), 500);
+  assert.equal(rating('4.7 out of 5 stars'), 4.7);
+  assert.equal(rating('9 out of 5 stars'), null);
+});
+
+test('variant names come from the twister block, not an earlier "dimensions" key', async () => {
+  const html = (await fixture('product.html')).replace('<body>', '<body><script>var ad = { "dimensions": "300x250", "other": 1 };</script>');
+  const product = parseProduct(documentOf(html), html, 'B088NRLMPV');
+  assert.deepEqual(product.variants.dimensions, ['Color', 'Size', 'Total product quantity']);
+});

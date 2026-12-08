@@ -1,8 +1,28 @@
+// Bare Bridge background: validates requests from Bare's own pages, rate-limits and circuit-breaks
+// Amazon traffic, and returns parsed DTOs. In Chromium it parses in an offscreen document; in Firefox the
+// event page loads parse.js + amazon-data.js and parses directly.
 const AMAZON_CART = 'https://www.amazon.com/gp/cart/view.html';
 const SESSION = chrome.storage.session;
 const JOB_LIFETIME = 2 * 60_000;
+const ASIN = /^[A-Z0-9]{10}$/;
+const SORTS = ['', 'price-asc-rank', 'price-desc-rank', 'review-rank', 'date-desc-rank'];
 const jobKey = tabId => 'bare-cart:' + tabId;
 const claiming = new Set();
+
+// ---- Who may talk to us ------------------------------------------------------------------------
+// Bare pages are exactly the pages bridge.js is injected into, so the manifest is the single allowlist.
+function matchPatternToRegExp(pattern) {
+  const match = /^(https?):\/\/([^/]+)(\/.*)$/.exec(pattern);
+  if (!match) return null;
+  const quote = value => value.replace(/[.+?^${}()|[\]\\]/g, '\\$&');
+  const host = quote(match[2]).replace(/^\*\\\./, '(?:[^/]+\\.)?');
+  return new RegExp(`^${match[1]}://${host}(?::\\d+)?${quote(match[3]).replace(/\*/g, '.*')}$`);
+}
+const barePatterns = (chrome.runtime.getManifest().content_scripts ?? [])
+  .filter(script => script.js?.includes('bridge.js'))
+  .flatMap(script => script.matches)
+  .map(matchPatternToRegExp)
+  .filter(Boolean);
 
 function senderUrl(sender) {
   if (sender.frameId != null && sender.frameId !== 0) return null;
@@ -12,22 +32,30 @@ function senderUrl(sender) {
   } catch { return null; }
 }
 
-function isBarePage(url) {
+function isBarePage(sender) {
+  if (sender.id !== chrome.runtime.id || !Number.isInteger(sender.tab?.id)) return false;
+  const url = senderUrl(sender);
   if (!url) return false;
-  if (url.origin === 'https://undeadcommander.github.io') {
-    return ['/amazon-debloated/', '/amazon-debloated/index.html'].includes(url.pathname);
-  }
-  return ['http://127.0.0.1:3000', 'http://localhost:3000'].includes(url.origin) &&
-    ['/', '/index.html'].includes(url.pathname);
+  const bare = url.origin + url.pathname + url.search;
+  return barePatterns.some(pattern => pattern.test(bare));
 }
 
+// ---- Request validation ------------------------------------------------------------------------
+class BridgeError extends Error {
+  constructor(code) { super(code); this.code = code; }
+}
+function query(value) {
+  const q = typeof value === 'string' && value.length <= 1000 ? value.replace(/\s+/g, ' ').trim() : '';
+  if (!q || q.length > 200) throw new BridgeError('bad-request');
+  return q;
+}
 function validateItems(items) {
   if (!Array.isArray(items) || items.length < 1 || items.length > 50) return null;
   const clean = [];
   const seen = new Set();
   for (const item of items) {
     const { id, quantity } = item ?? {};
-    if (typeof id !== 'string' || !/^[A-Z0-9]{10}$/.test(id) || seen.has(id) ||
+    if (typeof id !== 'string' || !ASIN.test(id) || seen.has(id) ||
         !Number.isInteger(quantity) || quantity < 1 || quantity > 99) return null;
     seen.add(id);
     clean.push({ id, quantity });
@@ -35,6 +63,161 @@ function validateItems(items) {
   return clean;
 }
 
+// ---- Politeness: token buckets, two-at-a-time, and a circuit breaker -----------------------------
+const buckets = {
+  page: { tokens: 4, max: 4, perSecond: 1, at: Date.now() },
+  suggest: { tokens: 10, max: 10, perSecond: 5, at: Date.now() },
+};
+async function acquire(name) {
+  const bucket = buckets[name];
+  const now = Date.now();
+  bucket.tokens = Math.min(bucket.max, bucket.tokens + Math.max(0, now - bucket.at) / 1000 * bucket.perSecond);
+  bucket.at = now;
+  bucket.tokens -= 1;
+  if (bucket.tokens >= 0) return;
+  const wait = -bucket.tokens / bucket.perSecond * 1000;
+  if (wait > 4000) { bucket.tokens += 1; throw new BridgeError('busy'); }
+  await new Promise(resolve => setTimeout(resolve, wait));
+}
+
+let active = 0;
+const waiting = [];
+async function limit(task) {
+  // A finished task hands its slot straight to the next waiter, so newcomers can't jump the queue.
+  if (active >= 2) await new Promise(resolve => waiting.push(resolve));
+  else active++;
+  try { return await task(); } finally {
+    const next = waiting.shift();
+    if (next) next(); else active--;
+  }
+}
+
+// Persisted in session storage so an idle MV3 worker restart can't erase an active backoff.
+const BREAKER_KEY = 'bare-breaker';
+const breaker = { until: 0, code: null, strikes: 0, failures: 0 };
+const breakerLoaded = SESSION.get(BREAKER_KEY).then(stored => {
+  const saved = stored?.[BREAKER_KEY];
+  if (saved && Number.isFinite(saved.until) && Number.isInteger(saved.strikes)) Object.assign(breaker, saved, { failures: 0 });
+}, () => {});
+const saveBreaker = () => SESSION.set({ [BREAKER_KEY]: { until: breaker.until, code: breaker.code, strikes: breaker.strikes } }).catch(() => {});
+async function checkBreaker() {
+  await breakerLoaded;
+  if (Date.now() < breaker.until) throw new BridgeError(breaker.code);
+}
+function recordResult(code) {
+  if (!code) {
+    // Any success means Amazon is answering normally again, even if a parallel request just failed.
+    const changed = breaker.until || breaker.strikes;
+    Object.assign(breaker, { until: 0, code: null, strikes: 0, failures: 0 });
+    if (changed) saveBreaker();
+    return;
+  }
+  if (code === 'unavailable' && ++breaker.failures < 3) return;
+  if (!['verify', 'busy', 'unavailable'].includes(code)) return;
+  // Back off quickly but let a person retry soon after they visit Amazon: 15 s, 30 s, 60 s … max 10 min.
+  const base = code === 'verify' ? 15_000 : 30_000;
+  breaker.until = Date.now() + Math.min(600_000, base * 2 ** breaker.strikes++);
+  breaker.code = code;
+  breaker.failures = 0;
+  saveBreaker();
+}
+
+// Firefox lets people withhold or revoke host access; report that clearly instead of as a network failure.
+const AMAZON_ORIGINS = ['https://www.amazon.com/*', 'https://completion.amazon.com/*'];
+async function requireAmazonAccess() {
+  if (!chrome.permissions?.contains) return;
+  let granted = true;
+  try { granted = await chrome.permissions.contains({ origins: AMAZON_ORIGINS }); } catch { /* assume granted */ }
+  if (!granted) throw new BridgeError('permission');
+}
+
+// ---- Fetch + parse -----------------------------------------------------------------------------
+let creatingOffscreen = null;
+async function ensureOffscreen() {
+  if (await chrome.offscreen.hasDocument()) return;
+  creatingOffscreen ??= chrome.offscreen.createDocument({
+    url: 'offscreen.html',
+    reasons: ['DOM_PARSER'],
+    justification: 'Parse Amazon search and product pages into small summaries for Bare.',
+  }).finally(() => { creatingOffscreen = null; });
+  await creatingOffscreen;
+}
+
+async function parsePage(kind, params) {
+  if (globalThis.BareData) {
+    try { return await globalThis.BareData.fetchAndParse(kind, params); }
+    catch (error) { throw new BridgeError(error?.code ?? 'unavailable'); }
+  }
+  let result;
+  for (let attempt = 0; attempt < 2 && !result; attempt++) {
+    try {
+      await ensureOffscreen();
+      result = await chrome.runtime.sendMessage({ target: 'bare-offscreen', kind, params });
+    } catch {
+      // A just-created (or just-closed) offscreen page may not be listening yet; retry once.
+      await new Promise(resolve => setTimeout(resolve, 150));
+    }
+  }
+  if (!result?.ok) throw new BridgeError(result?.error ?? 'unavailable');
+  return result.data;
+}
+
+const cache = new Map();
+const inflight = new Map();
+const FRESH = { search: 5 * 60_000, product: 2 * 60_000 };
+function remember(key, data) {
+  cache.delete(key);
+  cache.set(key, { data, at: Date.now() });
+  if (cache.size > 60) cache.delete(cache.keys().next().value);
+}
+
+async function amazonPage(kind, params) {
+  const key = kind + ':' + JSON.stringify(params);
+  const cached = cache.get(key);
+  if (cached && Date.now() - cached.at < FRESH[kind]) return cached.data;
+  if (inflight.has(key)) return inflight.get(key);
+  const job = (async () => {
+    await requireAmazonAccess();
+    await checkBreaker();
+    await acquire('page');
+    return limit(async () => {
+      await checkBreaker();
+      try {
+        const data = await parsePage(kind, params);
+        recordResult(null);
+        remember(key, data);
+        return data;
+      } catch (error) {
+        recordResult(error.code);
+        throw error;
+      }
+    });
+  })().finally(() => inflight.delete(key));
+  inflight.set(key, job);
+  return job;
+}
+
+async function suggest(q) {
+  await requireAmazonAccess();
+  await acquire('suggest');
+  const url = 'https://completion.amazon.com/api/2017/suggestions?' +
+    new URLSearchParams({ mid: 'ATVPDKIKX0DER', alias: 'aps', prefix: q, limit: '10' });
+  let body;
+  try {
+    const response = await fetch(url, { credentials: 'omit', signal: AbortSignal.timeout(5000) });
+    if (!response.ok) throw new Error();
+    body = await response.json();
+  } catch { throw new BridgeError('unavailable'); }
+  const suggestions = [];
+  for (const entry of Array.isArray(body?.suggestions) ? body.suggestions : []) {
+    const value = typeof entry?.value === 'string' ? entry.value.replace(/\s+/g, ' ').trim().slice(0, 120) : '';
+    if (value && !suggestions.includes(value)) suggestions.push(value);
+    if (suggestions.length >= 10) break;
+  }
+  return { q, suggestions };
+}
+
+// ---- Cart transfer (amazon.js finishes the job on the cart page) ----------------------------------
 async function openAmazonCart(items) {
   // Attach the job before navigating, so even a fast cart page can claim it.
   const tab = await chrome.tabs.create({ url: 'about:blank' });
@@ -49,22 +232,6 @@ async function openAmazonCart(items) {
   }
 }
 
-chrome.runtime.onMessageExternal.addListener((message, sender, respond) => {
-  if (!isBarePage(senderUrl(sender))) return;
-  if (message?.type === 'bare-cart:ping') {
-    respond({ ready: true });
-    return;
-  }
-  if (message?.type !== 'bare-cart:open') return;
-  const items = validateItems(message.items);
-  if (!items) {
-    respond({ opened: false });
-    return;
-  }
-  openAmazonCart(items).then(respond, () => respond({ opened: false }));
-  return true;
-});
-
 async function claimJob(key) {
   if (claiming.has(key)) return null;
   claiming.add(key);
@@ -76,12 +243,43 @@ async function claimJob(key) {
   } finally { claiming.delete(key); }
 }
 
+// ---- Router ------------------------------------------------------------------------------------
+async function handle({ type, payload }) {
+  if (type === 'ping') return { ready: true, version: chrome.runtime.getManifest().version };
+  if (type === 'suggest') return suggest(query(payload?.q));
+  if (type === 'search') {
+    const page = payload?.page ?? 1;
+    const sort = payload?.sort ?? '';
+    if (!Number.isInteger(page) || page < 1 || page > 20 || !SORTS.includes(sort)) throw new BridgeError('bad-request');
+    return amazonPage('search', { q: query(payload?.q), page, sort });
+  }
+  if (type === 'product') {
+    if (typeof payload?.asin !== 'string' || !ASIN.test(payload.asin)) throw new BridgeError('bad-request');
+    return amazonPage('product', { asin: payload.asin });
+  }
+  if (type === 'cart:open') {
+    const items = validateItems(payload?.items);
+    if (!items) throw new BridgeError('bad-request');
+    try { return await openAmazonCart(items); } catch { throw new BridgeError('unavailable'); }
+  }
+  throw new BridgeError('bad-request');
+}
+
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
-  if (message?.type !== 'bare-cart:claim' || !Number.isInteger(sender.tab?.id)) return;
-  const url = senderUrl(sender);
-  if (url?.origin !== 'https://www.amazon.com' || !['/gp/cart/view.html', '/cart', '/cart/'].includes(url.pathname)) return;
-  claimJob(jobKey(sender.tab.id)).then(respond, () => respond(null));
-  return true;
+  if (message?.type === 'bare:request') {
+    if (!isBarePage(sender)) return;
+    handle(message.request ?? {}).then(
+      data => respond({ ok: true, data }),
+      error => respond({ ok: false, error: error instanceof BridgeError ? error.code : 'unavailable' }),
+    );
+    return true;
+  }
+  if (message?.type === 'bare-cart:claim' && Number.isInteger(sender.tab?.id) && sender.id === chrome.runtime.id) {
+    const url = senderUrl(sender);
+    if (url?.origin !== 'https://www.amazon.com' || !['/gp/cart/view.html', '/cart', '/cart/'].includes(url.pathname)) return;
+    claimJob(jobKey(sender.tab.id)).then(respond, () => respond(null));
+    return true;
+  }
 });
 
 chrome.tabs.onRemoved.addListener(tabId => { SESSION.remove(jobKey(tabId)).catch(() => {}); });
