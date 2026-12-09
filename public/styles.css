@@ -13,7 +13,7 @@
   :root[data-theme="dark"] { color-scheme: dark; --bg: #181d1b; --paper: #202824; --ink: #e8eee6; --muted: #adb9ae; --line: #3c4940; --accent: #f29c76; --soft: #26322b; --on-ink: #181d1b; --ink-hover: #c8d9c6; --on-accent: #261a14; --selected: #394b38; --selected-fill: #68845e; --notice-text: #b8cbb0; --danger: #ffb29e; --art-1: #333d35; --art-2: #354339; --art-3: #393f3a; --art-4: #494136; --backdrop: #050a08b3; }
   :root[data-theme="sand"] { --bg: #f6efdf; --paper: #fffaf0; --ink: #423425; --muted: #7b6853; --line: #deceb2; --accent: #a34626; --soft: #ece0c9; --on-ink: #fffaf0; --ink-hover: #614b32; --selected: #e0d4b4; --selected-fill: #c4b283; --notice-text: #6f5b36; --danger: #9c3822; --art-1: #eee1c9; --art-2: #e8e0c7; --art-3: #eee5d6; --art-4: #ead8bd; --backdrop: #42342566; }
   :root[data-theme="ocean"] { --bg: #edf5f8; --paper: #fafdff; --ink: #193b4a; --muted: #526f7b; --line: #cadde5; --accent: #08677e; --soft: #deecf1; --on-ink: #fafdff; --ink-hover: #2c5668; --selected: #cce3eb; --selected-fill: #8cb9c9; --notice-text: #3c6576; --danger: #a43e37; --art-1: #dfeaf0; --art-2: #dbe9e9; --art-3: #e2ebf2; --art-4: #e4e9e8; --backdrop: #193b4a66; }
-  body { min-width: 320px; font-size: 14px; line-height: 1.5; }
+  body { min-width: 320px; font-size: 14px; line-height: 1.5; display: flex; flex-direction: column; min-height: 100vh; min-height: 100svh; }
   :focus-visible { outline: 3px solid var(--accent); outline-offset: 4px; }
   button:disabled { opacity: .45; cursor: not-allowed; }
   button, input, select, textarea { border-radius: 7px; }
@@ -44,7 +44,7 @@
   .theme-picker { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; }
   .theme-picker select { width: 100px; padding: 8px; font-size: 12px; }
   .count { background: var(--soft); border-radius: 50%; font-size: 11px; min-width: 21px; height: 21px; display: grid; place-items: center; padding: 0 5px; }
-  main { max-width: 1440px; margin: auto; padding: 0 5% 64px; min-height: calc(100vh - 185px); }
+  main { flex: 1 0 auto; width: 100%; max-width: 1440px; margin: 0 auto; padding: 0 5% 64px; }
   .hero { text-align: center; padding: 56px 0 38px; }
   .hero .eyebrow { color: var(--accent); margin-bottom: 17px; }
   .hero p { margin: 16px 0 26px; font-size: 15px; color: var(--muted); }
