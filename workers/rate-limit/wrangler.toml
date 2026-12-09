@@ -1,0 +1,24 @@
+# Deployed on its own: `npx wrangler@4 deploy` from this folder. See index.js.
+name = "bare-rate-limit"
+main = "index.js"
+compatibility_date = "2026-11-01"
+workers_dev = false
+preview_urls = false
+
+# Sign-in (/auth/google/start and /callback): 20 a minute per network address.
+[[ratelimits]]
+name = "AUTH"
+namespace_id = "7301"
+
+  [ratelimits.simple]
+  limit = 20
+  period = 60
+
+# Everything under /api/ and /auth/logout: 120 a minute per network address (sync makes a few calls a minute).
+[[ratelimits]]
+name = "API"
+namespace_id = "7302"
+
+  [ratelimits.simple]
+  limit = 120
+  period = 60

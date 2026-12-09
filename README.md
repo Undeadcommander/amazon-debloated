@@ -2,7 +2,7 @@
 
 A fast, quiet, affiliate-free way to shop Amazon US. Bare is a tiny static web app (plain HTML, CSS, and JavaScript; no framework, analytics, third-party fonts, or runtime dependencies) plus an optional browser extension, **Bare Bridge**, that gives it live Amazon search, real product pages, and one-click cart handoff.
 
-No account, no API key, no ads, no affiliate tags.
+No account needed, no API key, no ads, no affiliate tags.
 
 ## How it works
 
@@ -24,6 +24,12 @@ Bare web app (static)  ──postMessage──▶  bridge.js (content script, Ba
 - Without the extension, Bare still works as a local list/cart workspace with links out to Amazon.
 
 The message contract between the app and the extension is documented in [docs/bridge-protocol.md](docs/bridge-protocol.md).
+
+## Optional sync with Google
+
+Sync is off by default and end-to-end encrypted. Bare asks Google for the `openid` and `profile` scopes: `openid` to know which account is yours (rows in Cloudflare D1 are keyed by an HMAC of your Google account ID), and `profile` only for the picture in the header's account button. The server ignores the name, never asks for the email, and stores neither name nor picture: the picture link reaches the page in the URL fragment, is kept only if it matches a one-time `__Host-bare_signin` cookie from the callback (so a crafted link can't set it), stays in that browser until sign-out, and is loaded straight from Google with no referrer (`public/account.js`). Your saved products, notes, lists and cart are encrypted on the device (AES-256-GCM, one envelope bound to the account, key and revision) with a random data key. The server stores that key only wrapped by your **sync passphrase** (PBKDF2-SHA-256, 600k iterations) and by a **recovery key** shown once at setup, so Google sign-in alone never reveals anything: a device must be unlocked with one of the two, and signing out forgets its key. The passphrase is required: sign-in goes straight to choosing or entering it, closing that step signs out, and an account that never got a passphrase is deleted (`DELETE /api/account?unused=1`). The design is ported from Dosely's `syncCrypto` (`public/crypto.js`); the passphrase rules and generator are in `public/passphrase.js`.
+
+The **Your data** page has sign in, unlock, change passphrase, show or replace the recovery key, start over (when both secrets are lost), sign out (saves first, then removes this device's items, cached pages and key) and delete-my-synced-data. Details are in [public/privacy.html](public/privacy.html), served at `/privacy.html`. The server code lives in `server/api.js`, run by `functions/` (Cloudflare Pages Functions), with the schema in `migrations/`. Requests are rate-limited per network (20 sign-ins and 120 API calls a minute, keyed by an HMAC of the IP address): Pages Functions can't hold a rate-limiting binding, so the `bare-rate-limit` Worker in `workers/rate-limit/` holds it, with no public URL, and the Pages project reaches it through the `RATE_LIMITER` service binding in `wrangler.toml` (preview and production only; local dev and tests run unlimited, and a failing limiter lets requests through). Deploy it with `npx wrangler@4 deploy` from that folder before a Pages deployment that binds it.
 
 ## Run locally
 

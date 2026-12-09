@@ -78,7 +78,10 @@ function toast(message) {
   toastTimer = setTimeout(() => $('#toast').classList.remove('visible'), 3600);
 }
 
+const changed = () => dispatchEvent(new Event('bare-change')); // sync.js listens, when sync is on
+
 function persist() {
+  changed();
   try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); storageProblem = false; }
   catch { storageProblem = true; toast('Device storage is unavailable. Changes will last only for this session.'); }
   updateNav();
@@ -518,8 +521,8 @@ let dataTools, dataLoad;
 function withData(run) {
   if (dataTools) return run(dataTools); // synchronous once loaded, so clicks keep their user activation
   dataLoad ??= import('./data.js').then(m => dataTools = m.createDataTools({
-    get state() { return state; }, set state(next) { state = next; storageProblem = false; updateNav(); },
-    render, toast, openDialog, dialog, main, route, productById, esc, thumb, priceHtml, artClass, empty,
+    get state() { return state; }, set state(next) { state = next; storageProblem = false; updateNav(); changed(); }, get storageProblem() { return storageProblem; },
+    render, toast, openDialog, dialog, main, route, clearCache, productById, esc, thumb, priceHtml, artClass, empty,
   }), () => { dataLoad = null; toast('Couldn’t load this part of Bare. Check your connection and try again.'); });
   return dataLoad.then(tools => tools && run(tools));
 }
@@ -629,6 +632,7 @@ document.addEventListener('click', event => {
     catch { $('#delete-all-error').textContent = 'Could not save the deletion. Your items are still here. Allow device storage and try again.'; return; }
     state = cleared;
     storageProblem = false;
+    changed();
     void clearCache();
     filters = { query: '' };
     dialog.close();
@@ -793,11 +797,12 @@ window.addEventListener('storage', event => {
   if (JSON.stringify(next) === JSON.stringify(state)) return;
   state = next;
   render();
-  if (dialog.open && !dialog.querySelector('#import-form, #list-form, #restore-error')) dialog.close();
+  if (dialog.open && !dialog.querySelector('form, #restore-error, [data-action^="data:sync-"]')) dialog.close();
   toast('Updated from another tab.');
 });
 
 render();
+try { if (JSON.parse(localStorage.getItem('bare-sync-v1'))?.active || localStorage.getItem('bare-account-v1')) void withData(d => d.startSync()); } catch { /* sync stays off */ }
 if (storageProblem) toast('Saved data could not be read. Changes may only last for this session.');
 bridge.available().then(ok => {
   bridgeState = ok ? 'yes' : 'no';

@@ -1,7 +1,8 @@
-// "Your data" (#/settings), backup files, and cart links (#/import?cart=…). Loaded on first use, so the main script stays
-// small. Nothing here talks to a server: a backup is a file the user keeps, and a cart link carries the cart in the URL
-// fragment, which browsers never send anywhere.
-import { STORAGE_KEY, MAX_ITEMS, MAX_PRODUCTS, MAX_BACKUP_BYTES, makeBackup, readBackup, mergeStates, encodeCart, decodeCart } from './core.js';
+// "Your data" (#/settings), backup files, cart links (#/import?cart=…) and the optional sync with Google. Loaded on first
+// use, so the main script stays small. Backups and cart links never touch a server: a backup is a file the user keeps,
+// and a cart link carries the cart in the URL fragment, which browsers never send anywhere.
+import { STORAGE_KEY, MAX_ITEMS, MAX_PRODUCTS, MAX_LISTS, MAX_BACKUP_BYTES, makeBackup, readBackup, mergeStates, encodeCart, decodeCart } from './core.js';
+import { createSyncPanel } from './sync-ui.js';
 
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 const NO_STORAGE = 'Could not save on this device, so nothing changed. Allow device storage and try again.';
@@ -27,13 +28,18 @@ export function createDataTools(app) {
   let pendingRestore = null; // a parsed backup waiting for Merge or Replace
   let pendingImport = null; // cart items from a link waiting for confirmation
 
+  // ---- Sync with Google (optional), in sync-ui.js ----
+  const panel = createSyncPanel({ app, win, commit, maxText: () => `Your devices together hold more than Bare allows (${MAX_ITEMS} cart items, ${MAX_PRODUCTS.toLocaleString('en-US')} products, ${MAX_LISTS} lists). Remove some items on one device, then choose Sync now.` });
+
   function renderSettings() {
     const { state } = app;
     const counts = [['Saved products', state.products.length], ['Lists', state.lists.length], ['Cart items', state.cart.length]];
-    main.innerHTML = `<div class="page-head"><div><div class="eyebrow muted">Yours to keep</div><h1>Your data.</h1><p>Bare keeps your products, lists and cart in this browser only. A backup file keeps them safe if browser data is cleared, and moves them to another browser.</p></div></div>
+    main.innerHTML = `<div class="page-head"><div><div class="eyebrow muted">Yours to keep</div><h1>Your data.</h1><p>${panel.isActive() ? 'Bare keeps your products, lists and cart in this browser and syncs them, end-to-end encrypted, to every device where you sign in.' : 'Bare keeps your products, lists and cart in this browser only.'} A backup file keeps them safe if browser data is cleared, and moves them to another browser.</p></div></div>
       <dl class="diag">${counts.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('')}</dl>
       <div class="data-tools"><button class="button" data-action="data:backup-download">Download backup</button><label class="button secondary file-button">Restore from backup<input type="file" id="restore-file" class="sr-only" accept="application/json,.json"></label></div>
-      <p class="muted data-note">The backup is a small file you keep. It holds your products, notes, lists and cart, and nothing else. To move only your cart, use <a class="text-button" href="#/cart">Send to another device</a> on the cart page.</p>`;
+      <p class="muted data-note">The backup is a small file you keep. It holds your products, notes, lists and cart, and nothing else. To move only your cart, use <a class="text-button" href="#/cart">Send to another device</a> on the cart page.</p>
+      <section id="sync-section" class="sync-section" aria-label="Sync with Google"></section>`;
+    panel.render(app.route().params.get('sync'));
   }
 
   function downloadBackup() {
@@ -124,6 +130,7 @@ export function createDataTools(app) {
     'data:copy-link': copyLink,
     'data:share-native': shareNative,
     'data:confirm-import': confirmImport,
+    ...panel.actions,
   };
   return {
     render(path) {
@@ -132,5 +139,6 @@ export function createDataTools(app) {
     },
     act: action => actions[action]?.(),
     chooseBackup,
+    startSync: () => panel.start(),
   };
 }

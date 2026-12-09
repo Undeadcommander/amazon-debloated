@@ -11,9 +11,10 @@
     "start": "node server.mjs",
     "dev": "node --watch server.mjs",
     "test": "node --test test/*.test.mjs",
-    "check": "node --check server.mjs && node --check scripts/package-extension.mjs && node --check public/app.js && node --check public/core.js && node --check public/cache.js && node --check public/diagnostics.js && node --check public/data.js && node --check public/bridge.js && node --check public/theme.js && node --check extension/worker.js && node --check extension/amazon.js && node --check extension/parse.js && node --check extension/amazon-data.js && node --check extension/bridge.js && node --check extension/offscreen.js",
+    "check": "node --check server.mjs && node --check scripts/package-extension.mjs && node --check public/app.js && node --check public/core.js && node --check public/cache.js && node --check public/diagnostics.js && node --check public/data.js && node --check public/sync.js && node --check public/sync-ui.js && node --check public/account.js && node --check public/crypto.js && node --check public/passphrase.js && node --check workers/rate-limit/index.js && node --check server/api.js && node --check \"functions/api/[[path]].js\" && node --check \"functions/auth/[[path]].js\" && node --check public/bridge.js && node --check public/theme.js && node --check extension/worker.js && node --check extension/amazon.js && node --check extension/parse.js && node --check extension/amazon-data.js && node --check extension/bridge.js && node --check extension/offscreen.js",
     "package:extension": "node scripts/package-extension.mjs",
-    "dev:extension": "node scripts/package-extension.mjs --dev"
+    "dev:extension": "node scripts/package-extension.mjs --dev",
+    "dev:sync": "npx --yes wrangler@4 d1 migrations apply DB --local && npx --yes wrangler@4 pages dev --port 8788"
   },
   "devDependencies": {
     "jsdom": "^31.0.1"

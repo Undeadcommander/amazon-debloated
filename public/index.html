@@ -2,12 +2,12 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: https://m.media-amazon.com https://images-na.ssl-images-amazon.com; connect-src 'self'; font-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'self'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: https://m.media-amazon.com https://images-na.ssl-images-amazon.com https://lh3.googleusercontent.com; connect-src 'self'; font-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'self'">
   <meta name="referrer" content="no-referrer">
   <meta name="darkreader-lock">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#f8f8f5">
-  <meta name="description" content="A quieter way to shop Amazon. Search live with the free Bare Bridge extension, make lists, and send your cart to Amazon. No account, no ads, no affiliate tags.">
+  <meta name="description" content="A quieter way to shop Amazon. Search live with the free Bare Bridge extension, make lists, and send your cart to Amazon. No account needed, no ads, no affiliate tags.">
   <title>Bare — Amazon, simplified.</title>
   <script src="./theme.js"></script>
   <link rel="icon" href="./favicon.svg" type="image/svg+xml">
@@ -24,9 +24,15 @@
       <a href="#/cart" data-nav="cart"><svg class="icon" aria-hidden="true"><use href="./icons.svg#bag"/></svg><span>Cart</span><span id="cart-count" class="count">0</span></a>
       <label class="theme-picker" for="theme"><span>Theme</span><select id="theme" name="theme"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option><option value="sand">Sand</option><option value="ocean">Ocean</option></select></label>
     </nav>
+    <div class="account">
+      <button class="button secondary account-sign-in" id="account-sign-in" type="button" data-action="data:account" aria-expanded="false" aria-controls="account-menu" title="Sign in to sync your items with Google">Sign in</button>
+      <button class="avatar" id="account-avatar" type="button" data-action="data:account" aria-expanded="false" aria-controls="account-menu" aria-label="Your account" title="Your account" hidden><svg class="icon" aria-hidden="true"><use href="./icons.svg#user"/></svg></button>
+      <div class="account-menu" id="account-menu" role="dialog" aria-label="Your account" hidden></div>
+    </div>
   </header>
+  <script src="./account.js"></script>
   <main id="main" tabindex="-1"></main>
-  <footer class="footer"><span><strong>Less scrolling. More living.</strong> No account, no API key, no ads, no affiliate tags.</span><span>Independent of Amazon · Saved on this device <a class="text-button" href="#/settings">Your data</a> <a class="text-button" href="#/diagnostics">Diagnostics</a> <button class="text-button" data-action="about">How it works <span aria-hidden="true">↗</span></button></span></footer>
+  <footer class="footer"><span><strong>Less scrolling. More living.</strong> No account needed, no API key, no ads, no affiliate tags.</span><span>Independent of Amazon · Saved on this device <a class="text-button" href="#/settings">Your data</a> <a class="text-button" href="./privacy.html">Privacy</a> <a class="text-button" href="#/diagnostics">Diagnostics</a> <button class="text-button" data-action="about">How it works <span aria-hidden="true">↗</span></button></span></footer>
   <dialog id="dialog" aria-labelledby="dialog-title"></dialog>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
   <noscript><p class="no-script">Enable JavaScript to search Amazon, keep lists, and use your shopping cart.</p></noscript>

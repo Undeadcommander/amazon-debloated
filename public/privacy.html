@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: https://m.media-amazon.com https://images-na.ssl-images-amazon.com; connect-src 'self'; font-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'self'">
+  <meta name="referrer" content="no-referrer">
+  <meta name="darkreader-lock">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f8f8f5">
+  <meta name="description" content="How Bare handles your data: no ads, no analytics, no tracking. Everything stays in your browser unless you turn on optional sync with Google.">
+  <title>Privacy — Bare</title>
+  <script src="./theme.js"></script>
+  <link rel="icon" href="./favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="header">
+    <a class="brand" href="./" aria-label="Bare home">bare<span class="brand-dot">.</span><span class="brand-caption">amazon, simplified</span></a>
+    <nav aria-label="Main navigation">
+      <a href="./">Back to Bare</a>
+    </nav>
+  </header>
+  <main id="main" tabindex="-1">
+    <div class="page-head"><div><div class="eyebrow muted">Privacy</div><h1>Your data stays yours.</h1><p>Last updated: December 9, 2026</p></div></div>
+    <div class="prose">
+      <section>
+        <h2>Summary</h2>
+        <p>Bare has no ads, no analytics, no tracking, and no affiliate tags. Without sync, everything stays in your browser.</p>
+      </section>
+
+      <section>
+        <h2>In your browser</h2>
+        <p>Bare keeps these on your device, in your browser's storage:</p>
+        <ul>
+          <li>Saved products: Amazon product number (ASIN), title, brand, reference price, image id, and your note.</li>
+          <li>Your lists, your local cart, and your theme.</li>
+          <li>A cache of Amazon pages fetched by Bare Bridge, up to 300 of them, each deleted after 7 days.</li>
+        </ul>
+        <p>Clearing this site's data in your browser deletes all of it. Backups are files you download and keep yourself.</p>
+      </section>
+
+      <section>
+        <h2>Bare Bridge extension</h2>
+        <p>The optional Bare Bridge extension fetches Amazon pages using your own browser session, and it parses them inside the extension. Raw pages, cookies, addresses, and account details never reach the Bare page. Nothing is sent to Bare's servers.</p>
+      </section>
+
+      <section>
+        <h2>Optional sync with Google</h2>
+        <p>Sync is off unless you turn it on. It is end-to-end encrypted: your products, notes, lists, and cart are encrypted on your device with a key only your devices hold, before anything is sent. Bare's server, Cloudflare, and Google can't read them. Signing in with Google alone isn't enough either: each device also needs your sync passphrase or recovery key.</p>
+        <p>Bare's server stores:</p>
+        <ul>
+          <li>Your items as one encrypted block (AES-256-GCM), padded to 4 KB steps so its size says little.</li>
+          <li>Your encryption key, locked twice: once with your sync passphrase (PBKDF2-SHA-256, 600,000 rounds) and once with your recovery key. Bare never sees the passphrase or the recovery key.</li>
+          <li>Revision numbers and timestamps, so your devices can stay in step.</li>
+        </ul>
+        <p>This is kept in Cloudflare D1 (Cloudflare's database), served from bare-shop.pages.dev. On each unlocked device, the key is kept in the browser so Bare doesn't ask for your passphrase every time; signing out deletes it. While a device is unlocked, Bare's own page can use the key and show your recovery key, which is why Bare loads no third-party scripts.</p>
+        <p>To stop abuse, Cloudflare counts sign-in and sync requests from each network for one minute (at most 20 sign-ins and 120 sync requests a minute). It counts by a keyed hash of your IP address, never the address itself, and Bare stores neither.</p>
+        <p>What encryption can't hide: that your account exists, when your devices sync, and roughly how large your data is. Like every web app, Bare's encryption relies on the code that bare-shop.pages.dev sends your browser; Bare is open source and loads no third-party scripts. Items on your own device are not encrypted, just as without sync.</p>
+        <p>If you lose both your sync passphrase and your recovery key, nobody can read the synced copy, Bare included. You can start over from any device; its items become the new synced copy.</p>
+        <p>To know which data is yours, Bare asks Google for the <code>openid</code> and <code>profile</code> scopes. It stores a one-way keyed hash (HMAC-SHA-256) of your Google account's stable ID. The <code>profile</code> scope also gives Bare your name and the link to your profile picture: Bare's server ignores your name, and passes the picture link to your browser (in the part of the address that is never sent to a server) so it can show at the top right of the page. Your browser keeps that link until you sign out, and loads the picture straight from Google (<code>lh3.googleusercontent.com</code>, without telling Google which page asked); Bare's server stores neither. Bare never asks for your email. Bare never sees or stores your Google password, and it gets no access to Gmail, Drive, or any other Google data.</p>
+      </section>
+
+      <section>
+        <h2>Cookies</h2>
+        <p>Cookies are used only when you sign in with Google:</p>
+        <ul>
+          <li><code>__Host-bare_session</code> keeps you signed in. It is HttpOnly, Secure, and SameSite=Lax, lasts 30 days, and is renewed while you use Bare. The server stores only a hash of it.</li>
+          <li><code>__Host-bare_oauth</code> holds sign-in checks for 10 minutes during sign-in, then is deleted.</li>
+          <li><code>__Host-bare_signin</code> is a random one-time code, set when Google sends you back, that lets the page know the profile picture link really came from your sign-in. The page deletes it right away; otherwise it expires after 2 minutes.</li>
+        </ul>
+        <p>There are no other cookies and no third-party cookies.</p>
+      </section>
+
+      <section>
+        <h2>Your choices</h2>
+        <ul>
+          <li>Your sync passphrase is required: right after you sign in with Google, Bare asks you to choose one (or enter it, if you already have one). Closing that step signs you out, and if your account never got a passphrase, Bare deletes it from its server too, so nothing is left behind. The same goes for a device that asks for your passphrase again (for example after you started over elsewhere): closing that step signs it out, but if it holds changes that aren't in your synced account, Bare asks before deleting them.</li>
+          <li><strong>Sign out</strong> first saves your latest changes to your synced account, then ends the session and removes your products, lists, cart, cached product pages and this device's encryption key from the browser. If your changes can't be saved (for example, you're offline), Bare tells you and doesn't sign out unless you choose to. When a session expires, the key is deleted too, so signing in again always asks for your passphrase.</li>
+          <li><strong>Change passphrase</strong> or <strong>New recovery key</strong> if you think one was seen by someone else. If both may be known to someone, choose <strong>Start over</strong>, which replaces the encryption key itself.</li>
+          <li><strong>Delete my synced data</strong> (in Your data) immediately deletes everything Bare stores on the server for your account, and all of your sessions.</li>
+          <li>You can revoke Bare's access at any time at <a href="https://myaccount.google.com/connections" rel="noopener noreferrer">myaccount.google.com/connections</a>.</li>
+        </ul>
+      </section>
+
+      <section>
+        <h2>Sharing</h2>
+        <p>Bare does not sell or share your data with anyone. Cloudflare hosts Bare. Google handles sign-in and, while you're signed in, serves your profile picture to your browser.</p>
+      </section>
+
+      <section>
+        <h2>Contact</h2>
+        <p>Questions? Open an issue at <a href="https://github.com/Undeadcommander/amazon-debloated/issues" rel="noopener noreferrer">github.com/Undeadcommander/amazon-debloated/issues</a>.</p>
+      </section>
+    </div>
+  </main>
+  <footer class="footer"><span><strong>Less scrolling. More living.</strong> No account needed, no API key, no ads, no affiliate tags.</span><span>Independent of Amazon <a class="text-button" href="./">Back to Bare</a></span></footer>
+</body>
+</html>

@@ -31,7 +31,7 @@ test('server serves the app, compression, conditional requests, and safe paths',
   assert.equal(head.status, 200);
   assert.equal(await head.text(), '');
   assert.equal((await fetch(base + '/bare-cart-helper.zip')).headers.get('content-type'), 'application/zip');
-  for (const path of ['/_headers', '/.env', '/package.json', '/server.mjs', '/..%2fpackage.json', '/missing']) assert.equal((await fetch(base + path)).status, 404);
+  for (const path of ['/_headers', '/_routes.json', '/.env', '/package.json', '/server.mjs', '/..%2fpackage.json', '/missing']) assert.equal((await fetch(base + path)).status, 404);
   assert.equal((await fetch(base, { method: 'POST' })).status, 405);
   const compressed = await new Promise(resolve => {
     request(`${base}/app.js`, { headers: { 'Accept-Encoding': 'gzip' } }, res => {

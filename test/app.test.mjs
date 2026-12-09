@@ -8,6 +8,8 @@ import * as cacheModule from '../public/cache.js';
 import * as diagnosticsModule from '../public/diagnostics.js';
 import * as dataModule from '../public/data.js';
 import { fakeIDB } from './fixtures/fake-idb.mjs';
+import { fakeD1 } from './fixtures/fake-d1.mjs';
+import { handle } from '../server/api.js';
 
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 const IMG = '71k0d1eTetL';
@@ -16,14 +18,16 @@ const IMG = '71k0d1eTetL';
  * Boots the real index.html + app.js in jsdom. Pass `bridge` ({ search, product, suggest, 'cart:open' } handlers) to
  * simulate the Bare Bridge extension; handlers may throw a protocol error code string.
  */
-async function boot(savedState, { bridge, idb, now } = {}) {
+async function boot(savedState, { bridge, idb, now, fetch, before } = {}) {
   const html = await readFile(new URL('../public/index.html', import.meta.url), 'utf8');
   const dom = new JSDOM(html, { url: 'http://localhost:3000/', runScripts: 'outside-only', pretendToBeVisual: true });
   const w = dom.window;
   w.scrollTo = () => {};
   w.HTMLDialogElement.prototype.showModal = function () { this.open = true; };
-  w.HTMLDialogElement.prototype.close = function () { this.open = false; };
+  w.HTMLDialogElement.prototype.close = function () { if (!this.open) return; this.open = false; this.dispatchEvent(new w.Event('close')); }; // like a browser
   if (savedState) w.localStorage.setItem(core.STORAGE_KEY, JSON.stringify(savedState));
+  if (fetch) w.fetch = fetch;
+  before?.(w);
   const requests = [];
   if (bridge) {
     w.addEventListener('message', event => {
@@ -50,6 +54,7 @@ async function boot(savedState, { bridge, idb, now } = {}) {
     .replace(/^import \{([^}]+)\} from '.\/cache.js';/m, 'const {$1} = window.__cache;')
     .replace(/^import \{([^}]+)\} from '.\/diagnostics.js';/m, 'const {$1} = window.__diagnostics;')
     .replace("import('./data.js')", 'Promise.resolve(window.__data)');
+  w.eval(await readFile(new URL('../public/account.js', import.meta.url), 'utf8')); // a classic script right after the header
   w.eval(source);
   const q = selector => w.document.querySelector(selector);
   const qa = selector => [...w.document.querySelectorAll(selector)];
@@ -660,7 +665,7 @@ test('a real change from another tab never closes a form the user is typing in',
 
 test('Content-Security-Policy is declared and the app never emits inline styles or handlers', async t => {
   const html = await readFile(new URL('../public/index.html', import.meta.url), 'utf8');
-  assert.match(html, /<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: https:\/\/m\.media-amazon\.com https:\/\/images-na\.ssl-images-amazon\.com; connect-src 'self'; font-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'self'">/);
+  assert.match(html, /<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: https:\/\/m\.media-amazon\.com https:\/\/images-na\.ssl-images-amazon\.com https:\/\/lh3\.googleusercontent\.com; connect-src 'self'; font-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'self'">/);
   assert.match(html, /<meta name="referrer" content="no-referrer">/);
   assert.match(html, /<meta name="darkreader-lock">/);
   assert.doesNotMatch(html, /\sstyle=|\son[a-z]+=/);
@@ -1166,4 +1171,676 @@ test('if the data tools fail to load, Bare says so and tries again next time', a
   await app.navigate('/cart');
   await app.navigate('/settings');
   await app.until(() => app.q('.data-tools'), 'settings after retry');
+});
+
+// ---- Phase 1: optional sync with Google, end-to-end encrypted, against the real API handler and a fake D1 ----
+const PASS = 'quiet ferret juggles 9 brass lamps';
+function syncServer() {
+  const env = { DB: fakeD1(), GOOGLE_CLIENT_ID: 'c', GOOGLE_CLIENT_SECRET: 's', SESSION_PEPPER: 'p', PUBLIC_ORIGIN: 'http://localhost:3000' };
+  const b64 = v => Buffer.from(JSON.stringify(v)).toString('base64url');
+  const requests = [];
+  const call = async (jar, path, init = {}) => {
+    requests.push(`${init.method || 'GET'} ${path}`);
+    const headers = new Headers(init.headers);
+    headers.set('Origin', env.PUBLIC_ORIGIN);
+    if (jar.size) headers.set('Cookie', [...jar].map(([k, v]) => `${k}=${v}`).join('; '));
+    const res = await handle(new Request(env.PUBLIC_ORIGIN + path, { ...init, headers }), env, { fetch: env.google });
+    for (const line of res.headers.getSetCookie()) { const [pair] = line.split(';'); const at = pair.indexOf('='); if (/Max-Age=0/.test(line)) jar.delete(pair.slice(0, at)); else jar.set(pair.slice(0, at), pair.slice(at + 1)); }
+    return res;
+  };
+  return {
+    env, requests,
+    async signIn(jar, sub = 'alice') {
+      const start = await call(jar, '/auth/google/start');
+      const params = new URL(start.headers.get('Location')).searchParams;
+      env.google = async () => Response.json({ id_token: `x.${b64({ iss: 'https://accounts.google.com', aud: 'c', exp: Date.now() / 1000 + 600, sub, nonce: params.get('nonce') })}.y` });
+      await call(jar, `/auth/google/callback?code=1&state=${params.get('state')}`);
+    },
+    fetchFor: jar => async (url, init) => call(jar, String(url).replace(/^\.\//, '/'), init),
+    row: () => env.DB.rows('SELECT * FROM users')[0] ?? null,
+  };
+}
+const syncStatus = app => app.q('.sync-status')?.textContent ?? '';
+const syncError = app => app.q('#sync-error')?.textContent ?? '';
+/** Back from Google on a device whose account has no encryption yet: choose a passphrase, confirm the recovery key. */
+async function setUpSync(app, pass = PASS, { back = true } = {}) {
+  if (back) await app.navigate('/settings?sync=signed-in'); // what Google's redirect does
+  await app.until(() => app.q('#sync-form [name="pass"]'), 'passphrase form');
+  app.fill('[name="pass"]', pass);
+  app.fill('[name="again"]', pass);
+  app.submit('#sync-form');
+  await app.until(() => app.q('#recovery-key'), `recovery key (${syncError(app)}|${app.q('#sync-form [type=submit]')?.textContent})`);
+  const key = app.q('#recovery-key').textContent;
+  app.fill('[name="last"]', key.slice(-4).toLowerCase());
+  app.submit('#sync-form');
+  await app.until(() => /Up to date/.test(syncStatus(app)), 'synced');
+  return key;
+}
+const PICTURE = 'https://lh3.googleusercontent.com/a/ACg8ocK-x_y=s96-c';
+/** Boot options for the page load Google's redirect makes: the fragment, and the one-time cookie the callback set. */
+const backFromGoogle = ({ picture, proof = 'proof-1', cookie = proof } = {}) => w => {
+  w.history.replaceState(null, '', `#/settings?sync=signed-in&t=${proof}${picture ? `&picture=${encodeURIComponent(picture)}` : ''}`);
+  let jar = cookie ? `__Host-bare_signin=${cookie}` : '';
+  Object.defineProperty(w.document, 'cookie', { configurable: true, get: () => jar, set: value => { if (/^__Host-bare_signin=;.*Max-Age=0/.test(value)) jar = ''; } });
+};
+const header = app => ({ signIn: !app.q('#account-sign-in').hidden, avatar: !app.q('#account-avatar').hidden, picture: app.q('#account-avatar img')?.getAttribute('src') ?? null });
+
+async function unlockSync(app, secret = PASS) {
+  await app.until(() => app.q('#sync-form [name="secret"]'), 'unlock form');
+  app.fill('[name="secret"]', secret);
+  app.submit('#sync-form');
+}
+
+test('without the sync server, Your data hides the sync section', async t => {
+  const app = await boot(saved3(), { fetch: async () => new Response('', { status: 404 }) });
+  t.after(() => app.dom.window.close());
+  await app.navigate('/settings');
+  await app.until(() => app.q('#sync-section')?.hidden === true, 'hidden sync section');
+});
+
+test('turning on sync asks for a strong passphrase and a saved recovery key, then uploads only ciphertext', async t => {
+  const srv = syncServer();
+  const jar = new Map();
+  const app = await boot(saved3(), { fetch: srv.fetchFor(jar) });
+  t.after(() => app.dom.window.close());
+  await app.navigate('/settings');
+  await app.until(() => app.q('#sync-section a[href="./auth/google/start"]'), 'sign-in link');
+  assert.match(app.q('#sync-section').textContent, /never your email/);
+  assert.match(app.q('#sync-section').textContent, /end-to-end encrypted/);
+  await srv.signIn(jar); // what Google and the callback do in a real browser
+  await app.navigate('/settings?sync=signed-in');
+  await app.until(() => app.q('#sync-form [name="pass"]'), 'passphrase form');
+  assert.equal(app.w.location.hash, '#/settings');
+  app.fill('[name="pass"]', 'password1234');
+  assert.match(app.q('#pass-strength').textContent, /Weak|weak/);
+  app.fill('[name="again"]', 'password1234');
+  app.submit('#sync-form');
+  await app.until(() => syncError(app), 'weak passphrase refused');
+  app.click('[data-action="data:sync-suggest"]');
+  assert.match(app.q('[name="pass"]').value, /^[a-z]+(-[a-z]+){5}$/);
+  assert.equal(app.q('[name="pass"]').type, 'text', 'a suggested passphrase is shown so it can be written down');
+  app.fill('[name="pass"]', PASS);
+  app.fill('[name="again"]', `${PASS}!`);
+  app.submit('#sync-form');
+  await app.until(() => /don’t match/.test(syncError(app)), 'mismatch refused');
+  app.fill('[name="again"]', PASS);
+  app.submit('#sync-form');
+  await app.until(() => app.q('#recovery-key'), 'recovery key');
+  const key = app.q('#recovery-key').textContent;
+  assert.match(key, /^[0-9A-Z]{4}(-[0-9A-Z]{4}){6}$/);
+  assert.equal(srv.row().keys, null, 'nothing is saved before the recovery key is confirmed');
+  app.fill('[name="last"]', 'XXXX');
+  app.submit('#sync-form');
+  await app.until(() => /doesn’t match/.test(syncError(app)), 'wrong group refused');
+  app.fill('[name="last"]', key.slice(-4));
+  app.submit('#sync-form');
+  await app.until(() => /Up to date/.test(syncStatus(app)), 'synced');
+  assert.match(app.q('#toast').textContent, /Sync is on/);
+  const dump = JSON.stringify(srv.row());
+  assert.ok(srv.row().blob, 'the items were uploaded');
+  for (const secret of [...saved3().products.map(p => p.title), PASS, key]) assert.ok(!dump.includes(secret), `the server never sees ${secret}`);
+});
+
+test('signing out forgets the key: signing in again asks for the passphrase before anything syncs', async t => {
+  const srv = syncServer();
+  const jar = new Map();
+  const app = await boot(saved3(), { fetch: srv.fetchFor(jar) });
+  t.after(() => app.dom.window.close());
+  await srv.signIn(jar);
+  await setUpSync(app);
+  app.click('[data-action="data:sync-signout"]');
+  assert.match(app.q('#dialog').textContent, /forgets its encryption key/);
+  assert.equal(app.qa('#dialog .form-actions button').map(b => b.textContent).join('|'), 'Cancel|Sign out', 'no "keep items" choice');
+  assert.equal(app.w.document.activeElement.dataset.action, 'data:sync-signout-confirm');
+  app.click('[data-action="data:sync-signout-confirm"]');
+  await app.until(() => /signed out of sync/.test(app.q('#sync-section')?.textContent ?? ''), 'signed out');
+  assert.equal(JSON.parse(app.w.localStorage.getItem('bare-sync-v1')).active, false);
+  assert.equal(app.stored().products.length, 0, 'items removed from this browser');
+  assert.ok(srv.row().blob, 'they’re in the synced account');
+  await srv.signIn(jar);
+  srv.requests.length = 0;
+  await app.navigate('/settings?sync=signed-in');
+  await app.until(() => app.q('#sync-form [name="secret"]'), 'unlock form, not a silent reconnect');
+  assert.ok(!srv.requests.some(r => r.startsWith('PUT')), 'nothing was uploaded');
+  await unlockSync(app, 'not my passphrase at all');
+  await app.until(() => /doesn’t unlock/.test(syncError(app)), 'wrong passphrase');
+  await unlockSync(app);
+  await app.until(() => /Up to date/.test(syncStatus(app)), 'synced again');
+});
+
+test('a second device sees nothing of the account until it is unlocked, then merges', async t => {
+  const srv = syncServer();
+  const phoneJar = new Map(), deskJar = new Map();
+  const phone = await boot(saved3(), { fetch: srv.fetchFor(phoneJar) });
+  t.after(() => phone.dom.window.close());
+  await srv.signIn(phoneJar);
+  const key = await setUpSync(phone);
+  const desk = await boot({ products: [{ id: 'B000000009', title: 'Desk lamp' }] }, { fetch: srv.fetchFor(deskJar) });
+  t.after(() => desk.dom.window.close());
+  await srv.signIn(deskJar);
+  await desk.navigate('/settings?sync=signed-in');
+  await desk.until(() => desk.q('#sync-form [name="secret"]'), 'unlock form');
+  assert.deepEqual(desk.stored().products.map(p => p.id), ['B000000009'], 'signed in, but nothing synced yet');
+  await unlockSync(desk, key.toLowerCase()); // the recovery key works too
+  await desk.until(() => /Up to date/.test(syncStatus(desk)), 'desk synced');
+  assert.equal(desk.stored().products.length, 4);
+});
+
+test('a device with sync on picks up changes from another device when it opens', async t => {
+  const srv = syncServer();
+  const idb = fakeIDB(); // this device's key store, kept across reloads
+  const phoneJar = new Map(), deskJar = new Map();
+  const phone = await boot(saved3(), { fetch: srv.fetchFor(phoneJar), before: w => { w.indexedDB = idb; } });
+  t.after(() => phone.dom.window.close());
+  await srv.signIn(phoneJar);
+  await setUpSync(phone);
+  const meta = phone.w.localStorage.getItem('bare-sync-v1');
+  const desk = await boot(null, { fetch: srv.fetchFor(deskJar) });
+  t.after(() => desk.dom.window.close());
+  await srv.signIn(deskJar);
+  await desk.navigate('/settings?sync=signed-in');
+  await unlockSync(desk);
+  await desk.until(() => /Up to date/.test(syncStatus(desk)), 'desk synced');
+  const renamed = desk.stored();
+  renamed.products[0].title = 'Renamed on the desktop';
+  desk.w.localStorage.setItem(core.STORAGE_KEY, JSON.stringify(renamed));
+  desk.w.dispatchEvent(new desk.w.StorageEvent('storage', { key: core.STORAGE_KEY, newValue: JSON.stringify(renamed) }));
+  desk.click('[data-action="data:sync-now"]');
+  await desk.until(() => /Up to date/.test(syncStatus(desk)) && JSON.parse(srv.row().rev) >= 3, 'desk pushed');
+  const reopened = await boot(saved3(), { fetch: srv.fetchFor(phoneJar), before: w => { w.indexedDB = idb; w.localStorage.setItem('bare-sync-v1', meta); } });
+  t.after(() => reopened.dom.window.close());
+  await reopened.until(() => reopened.stored().products[0].title === 'Renamed on the desktop', 'pulled change');
+  assert.match(reopened.q('#toast').textContent, /Updated from your other devices/);
+});
+
+test('items left by another account are not mixed in without asking', async t => {
+  const srv = syncServer();
+  const jar = new Map();
+  const app = await boot(saved3(), { fetch: srv.fetchFor(jar), before: w => w.localStorage.setItem('bare-sync-v1', JSON.stringify({ v: 1, accountId: 'someone-else', active: false })) });
+  t.after(() => app.dom.window.close());
+  await srv.signIn(jar, 'bob');
+  await app.navigate('/settings?sync=signed-in');
+  await app.until(() => app.q('#sync-form [name="pass"]'), 'passphrase form');
+  app.fill('[name="pass"]', PASS);
+  app.fill('[name="again"]', PASS);
+  app.submit('#sync-form');
+  await app.until(() => app.q('#recovery-key'), 'recovery key');
+  app.fill('[name="last"]', app.q('#recovery-key').textContent.slice(-4));
+  app.submit('#sync-form');
+  await app.until(() => app.q('[data-action="data:sync-merge"]'), 'choice dialog');
+  assert.equal(srv.row().blob, null, 'nothing uploaded before choosing');
+  app.click('[data-action="data:sync-replace"]');
+  await app.until(() => /Up to date/.test(syncStatus(app)), 'synced');
+  assert.deepEqual(app.stored().products, [], 'this device now matches the (empty) account');
+});
+
+test('signing out saves first, and won’t remove unsaved changes unless told to', async t => {
+  const srv = syncServer();
+  const jar = new Map();
+  const app = await boot(saved3(), { fetch: srv.fetchFor(jar) });
+  t.after(() => app.dom.window.close());
+  await srv.signIn(jar);
+  await setUpSync(app);
+  const fetchOk = app.w.fetch;
+  app.w.fetch = async () => { throw new TypeError('Failed to fetch'); };
+  app.click('[data-action="data:sync-signout"]');
+  app.click('[data-action="data:sync-signout-confirm"]');
+  await app.until(() => /couldn’t save your latest changes/.test(syncError(app)), 'warned');
+  assert.equal(app.stored().products.length, 3, 'nothing removed yet');
+  assert.equal(JSON.parse(app.w.localStorage.getItem('bare-sync-v1')).active, true, 'still signed in');
+  assert.equal(app.q('[data-action="data:sync-signout-confirm"]').textContent, 'Try again');
+  assert.equal(app.q('[data-action="data:sync-signout-anyway"]').textContent, 'Sign out anyway');
+  app.w.fetch = fetchOk;
+  app.click('[data-action="data:sync-signout-confirm"]'); // back online: try again
+  await app.until(() => /removed from this browser/.test(app.q('#toast').textContent), 'removed');
+  assert.equal(app.stored().products.length, 0);
+  assert.ok(srv.row().blob, 'still in the synced account');
+  assert.match(app.q('#sync-section').textContent, /signed out of sync/);
+});
+
+test('deleting synced data asks first, removes it from the server, and keeps the items here', async t => {
+  const srv = syncServer();
+  const jar = new Map();
+  const app = await boot(saved3(), { fetch: srv.fetchFor(jar) });
+  t.after(() => app.dom.window.close());
+  await srv.signIn(jar);
+  await setUpSync(app);
+  app.click('[data-action="data:sync-delete"]');
+  assert.match(app.q('#dialog').textContent, /cannot be undone/);
+  app.click('[data-action="data:sync-delete-confirm"]');
+  await app.until(() => /was deleted/.test(app.q('#toast').textContent), 'deleted');
+  assert.equal(srv.row(), null);
+  assert.equal(app.w.localStorage.getItem('bare-sync-v1'), null);
+  assert.equal(app.stored().products.length, 3);
+  assert.ok(app.q('#sync-section a[href="./auth/google/start"]'));
+});
+
+test('local edits announce themselves for sync, including delete all', async t => {
+  const app = await boot(saved3()); t.after(() => app.dom.window.close());
+  let changes = 0;
+  app.w.addEventListener('bare-change', () => changes++);
+  await app.navigate('/cart');
+  app.click('[data-action="quantity"][data-delta="1"]');
+  await app.navigate('/');
+  app.click('[data-action="delete-all"]');
+  app.click('[data-action="confirm-delete-all"]');
+  assert.ok(changes >= 2, `saw ${changes} change events`);
+});
+
+test('the header shows Sign in, then the Google picture, and its menu signs out', async t => {
+  const srv = syncServer();
+  const jar = new Map();
+  let app = await boot(saved3(), { fetch: srv.fetchFor(jar) });
+  t.after(() => app.dom.window.close());
+  assert.deepEqual(header(app), { signIn: true, avatar: false, picture: null });
+  app.click('#account-sign-in');
+  await app.until(() => app.q('#account-menu:not([hidden]) a[href="./auth/google/start"]'), 'sign-in dropdown');
+  assert.equal(app.q('#dialog').open, false, 'a dropdown, not a dialog');
+  assert.equal(app.q('#account-sign-in').getAttribute('aria-expanded'), 'true');
+  assert.match(app.q('#account-menu').textContent, /never your email/);
+  app.click('main'); // a click outside closes it
+  assert.equal(app.q('#account-menu').hidden, true);
+  assert.equal(app.q('#account-sign-in').getAttribute('aria-expanded'), 'false');
+  app.click('#account-sign-in');
+  await app.until(() => !app.q('#account-menu').hidden, 'reopened');
+  app.click('#account-sign-in'); // the button toggles it
+  assert.equal(app.q('#account-menu').hidden, true);
+
+  await srv.signIn(jar);
+  app.dom.window.close();
+  app = await boot(saved3(), { fetch: srv.fetchFor(jar), before: backFromGoogle({ picture: PICTURE }) }); // Google's redirect loads the page
+  assert.deepEqual(header(app), { signIn: false, avatar: true, picture: PICTURE }, 'shown before the rest of Bare loads');
+  assert.equal(app.w.document.cookie, '', 'the one-time proof is used up');
+  await app.until(() => app.q('#sync-form [name="pass"]'), 'passphrase form');
+  assert.deepEqual(JSON.parse(app.w.localStorage.getItem('bare-account-v1')), { picture: PICTURE }, 'only the picture link is kept');
+  assert.equal(app.w.location.hash, '#/settings', 'the picture link leaves the address bar');
+  await setUpSync(app, PASS, { back: false }); // the passphrase step is already open
+
+  await app.navigate('/lists');
+  app.click('#account-avatar');
+  await app.until(() => !app.q('#account-menu').hidden && /Up to date/.test(app.q('#account-sync')?.textContent), 'sync status in the menu');
+  assert.ok(app.q('#account-menu [data-action="data:sync-now"]'), 'Sync now');
+  assert.equal(app.q('#account-menu .account-head img').getAttribute('src'), PICTURE);
+  app.key('#account-menu button', 'Escape');
+  assert.equal(app.q('#account-menu').hidden, true, 'Esc closes it');
+  assert.equal(app.w.document.activeElement, app.q('#account-avatar'), 'and puts focus back on the picture');
+  app.click('#account-avatar');
+  await app.until(() => !app.q('#account-menu').hidden, 'menu again');
+  app.click('#account-menu [data-action="data:account-settings"]');
+  assert.equal(app.q('#account-menu').hidden, true);
+  await app.until(() => app.q('#sync-section .sync-status'), 'settings page');
+
+  app.click('#account-avatar');
+  await app.until(() => !app.q('#account-menu').hidden && app.q('#account-menu .sign-out'), 'account menu');
+  app.click('#account-menu .sign-out');
+  assert.equal(app.q('#account-menu').hidden, true, 'a choice closes the dropdown');
+  app.click('[data-action="data:sync-signout-confirm"]');
+  await app.until(() => header(app).signIn, 'Sign in again');
+  assert.deepEqual(header(app), { signIn: true, avatar: false, picture: null }, 'the picture is gone too');
+  assert.equal(app.w.localStorage.getItem('bare-account-v1'), null);
+  assert.equal(app.stored().products.length, 0, 'items removed after saving');
+});
+
+test('the header forgets an account whose session ran out, and ignores a picture from anywhere but Google', async t => {
+  const srv = syncServer();
+  const jar = new Map();
+  const stale = await boot(saved3(), { fetch: srv.fetchFor(jar), before: w => w.localStorage.setItem('bare-account-v1', JSON.stringify({ picture: PICTURE })) });
+  t.after(() => stale.dom.window.close());
+  assert.equal(header(stale).avatar, true, 'shown at once from what this browser remembers');
+  await stale.until(() => header(stale).signIn, 'session checked');
+  assert.equal(stale.w.localStorage.getItem('bare-account-v1'), null);
+
+  await srv.signIn(jar);
+  const app = await boot(saved3(), { fetch: srv.fetchFor(jar), before: backFromGoogle({ picture: 'https://evil.example/me.png' }) });
+  t.after(() => app.dom.window.close());
+  await app.until(() => header(app).avatar, 'signed in');
+  assert.equal(header(app).picture, null, 'only lh3.googleusercontent.com pictures are shown');
+  assert.ok(app.q('#account-avatar .icon'), 'the person icon instead');
+});
+
+test('a crafted sign-in link can’t set or clear the header picture', async t => {
+  const srv = syncServer();
+  const jar = new Map();
+  await srv.signIn(jar);
+  const OTHER = 'https://lh3.googleusercontent.com/a/someone-else=s96-c';
+  for (const [name, options] of [['no proof cookie', { picture: OTHER, cookie: '' }], ['wrong proof', { picture: OTHER, cookie: 'other' }], ['no picture to wipe it', { cookie: 'other' }]]) {
+    const app = await boot(saved3(), {
+      fetch: srv.fetchFor(jar),
+      before: w => { w.localStorage.setItem('bare-account-v1', JSON.stringify({ picture: PICTURE })); backFromGoogle(options)(w); },
+    });
+    t.after(() => app.dom.window.close());
+    assert.equal(header(app).picture, PICTURE, `${name}: the real picture stays`);
+    assert.doesNotMatch(app.w.location.hash, /picture=|t=/, `${name}: the address bar is cleaned anyway`);
+    await app.until(() => app.q('#sync-form [name="pass"]'), `${name}: page still works`);
+    assert.equal(JSON.parse(app.w.localStorage.getItem('bare-account-v1')).picture, PICTURE, `${name}: not overwritten later either`);
+  }
+});
+
+test('the header shows the account for sync that was turned on before the account button existed', async t => {
+  const app = await boot(saved3(), { before: w => w.localStorage.setItem('bare-sync-v1', JSON.stringify({ v: 1, accountId: 'abcdef0123456789', active: true })) });
+  t.after(() => app.dom.window.close());
+  assert.deepEqual(header(app), { signIn: false, avatar: true, picture: null });
+});
+
+test('a cancelled or failed Google sign-in leaves the sync section ready to try again', async t => {
+  const srv = syncServer();
+  const app = await boot(saved3(), { fetch: srv.fetchFor(new Map()) });
+  t.after(() => app.dom.window.close());
+  await app.navigate('/settings?sync=cancelled');
+  await app.until(() => app.q('#sync-section a[href="./auth/google/start"]'), 'sign-in link, not "Checking sync…"');
+  assert.equal(app.w.location.hash, '#/settings');
+});
+
+test('the account menu asks the server each time it opens, and follows a sign-out in another tab', async t => {
+  const srv = syncServer();
+  const jar = new Map();
+  const app = await boot(saved3(), { fetch: srv.fetchFor(jar) });
+  t.after(() => app.dom.window.close());
+  await srv.signIn(jar);
+  await setUpSync(app);
+  app.click('#account-avatar');
+  await app.until(() => !app.q('#account-menu').hidden && app.q('#account-sync'), 'signed-in menu');
+  jar.clear(); // signed out elsewhere (another tab or device ended the session)
+  app.w.localStorage.removeItem('bare-account-v1');
+  app.w.dispatchEvent(new app.w.StorageEvent('storage', { key: 'bare-account-v1' }));
+  assert.equal(app.q('#account-menu').hidden, true, 'the stale menu closes');
+  await app.until(() => header(app).signIn, 'header shows Sign in');
+  app.click('#account-sign-in');
+  await app.until(() => !app.q('#account-menu').hidden && app.q('#account-menu a[href="./auth/google/start"]'), 'signed-out menu, not "Signed in with Google"');
+});
+
+test('Sign out anyway clears the browser even when changes couldn’t be saved', async t => {
+  const srv = syncServer();
+  const jar = new Map();
+  const app = await boot(saved3(), { fetch: srv.fetchFor(jar) });
+  t.after(() => app.dom.window.close());
+  await srv.signIn(jar);
+  await setUpSync(app);
+  app.w.fetch = async () => { throw new TypeError('Failed to fetch'); };
+  app.click('[data-action="data:sync-signout"]');
+  app.click('[data-action="data:sync-signout-confirm"]');
+  await app.until(() => app.q('[data-action="data:sync-signout-anyway"]'), 'offered');
+  app.click('[data-action="data:sync-signout-anyway"]');
+  await app.until(() => app.stored().products.length === 0, 'removed');
+  assert.match(app.q('#toast').textContent, /couldn’t reach its server to end your session/, 'honest: offline, the session is still open');
+  assert.equal(JSON.parse(app.w.localStorage.getItem('bare-sync-v1')).active, false, 'sync is off here and the key is gone');
+});
+
+test('the passphrase is required: closing the first passphrase step signs out and deletes the new, empty account', async t => {
+  const srv = syncServer();
+  const jar = new Map();
+  const app = await boot(saved3(), { fetch: srv.fetchFor(jar) });
+  t.after(() => app.dom.window.close());
+  await srv.signIn(jar);
+  await app.navigate('/settings?sync=signed-in');
+  await app.until(() => app.q('#sync-form [name="pass"]'), 'passphrase form');
+  assert.match(app.q('#dialog').textContent, /closing this signs you out/);
+  assert.ok(srv.row(), 'the account exists while signing in');
+  app.click('#dialog [data-action="close-dialog"]');
+  await app.until(() => header(app).signIn, 'signed out');
+  assert.equal(srv.row(), null, 'the empty account is deleted from the server');
+  assert.equal(jar.has('__Host-bare_session'), false, 'and the session ended');
+  assert.match(app.q('#toast').textContent, /deleted the new account/);
+  assert.equal(app.stored().products.length, 3, 'this device’s items were never in the account, so they stay');
+  assert.ok(app.q('#sync-section a[href="./auth/google/start"]'), 'back to Sign in with Google');
+});
+
+test('the passphrase is required: closing the recovery-key step signs out too', async t => {
+  const srv = syncServer();
+  const jar = new Map();
+  const app = await boot(saved3(), { fetch: srv.fetchFor(jar) });
+  t.after(() => app.dom.window.close());
+  await srv.signIn(jar);
+  await app.navigate('/settings?sync=signed-in');
+  await app.until(() => app.q('#sync-form [name="pass"]'), 'passphrase form');
+  app.fill('[name="pass"]', PASS);
+  app.fill('[name="again"]', PASS);
+  app.submit('#sync-form');
+  await app.until(() => app.q('#recovery-key'), 'recovery key');
+  app.click('#dialog .form-actions [data-action="close-dialog"]'); // Cancel
+  await app.until(() => header(app).signIn, 'signed out');
+  assert.equal(srv.row(), null, 'no passphrase was saved, so the account is deleted');
+});
+
+test('the passphrase is required: closing the unlock step signs out but keeps an account that has one', async t => {
+  const srv = syncServer();
+  const phoneJar = new Map(), deskJar = new Map();
+  const phone = await boot(saved3(), { fetch: srv.fetchFor(phoneJar) });
+  t.after(() => phone.dom.window.close());
+  await srv.signIn(phoneJar);
+  await setUpSync(phone);
+  const desk = await boot(null, { fetch: srv.fetchFor(deskJar) });
+  t.after(() => desk.dom.window.close());
+  await srv.signIn(deskJar);
+  await desk.navigate('/settings?sync=signed-in');
+  await desk.until(() => desk.q('#sync-form [name="secret"]'), 'unlock form');
+  desk.click('#dialog [data-action="close-dialog"]');
+  await desk.until(() => header(desk).signIn, 'signed out');
+  assert.ok(srv.row()?.blob, 'the account and its synced items stay');
+  assert.equal(deskJar.has('__Host-bare_session'), false);
+  assert.equal(desk.stored()?.products.length ?? 0, 0, 'nothing synced reached this device');
+  assert.match(desk.q('#toast').textContent, /needs your sync passphrase/);
+});
+
+test('the passphrase is required: a reload in the middle of signing in asks again', async t => {
+  const srv = syncServer();
+  const jar = new Map();
+  await srv.signIn(jar);
+  const app = await boot(saved3(), { fetch: srv.fetchFor(jar), before: w => w.localStorage.setItem('bare-account-v1', JSON.stringify({ picture: '' })) });
+  t.after(() => app.dom.window.close());
+  await app.until(() => app.q('#sync-form [name="pass"]'), 'the passphrase step opens by itself');
+});
+
+test('the sign-in redirect asks for the passphrase once, not twice', async t => {
+  const srv = syncServer();
+  const jar = new Map();
+  await srv.signIn(jar);
+  const app = await boot(saved3(), { fetch: srv.fetchFor(jar), before: backFromGoogle() });
+  t.after(() => app.dom.window.close());
+  await app.until(() => app.q('#sync-form [name="pass"]'), 'passphrase form');
+  app.fill('[name="pass"]', 'typed before a second prompt could clobber it');
+  await new Promise(resolve => setTimeout(resolve, 50));
+  assert.equal(srv.requests.filter(r => r === 'GET /api/state').length, 1, 'one account check');
+  assert.equal(app.q('[name="pass"]').value, 'typed before a second prompt could clobber it');
+});
+
+test('a server failure on the recovery-key step can be retried', async t => {
+  const srv = syncServer();
+  const jar = new Map();
+  let failKeys = true;
+  const fetch = async (url, init) => {
+    if (failKeys && init?.method === 'PUT' && /api\/keys/.test(url)) { failKeys = false; return new Response('', { status: 500 }); }
+    return srv.fetchFor(jar)(url, init);
+  };
+  const app = await boot(saved3(), { fetch });
+  t.after(() => app.dom.window.close());
+  await srv.signIn(jar);
+  await app.navigate('/settings?sync=signed-in');
+  await app.until(() => app.q('#sync-form [name="pass"]'), 'passphrase form');
+  app.fill('[name="pass"]', PASS);
+  app.fill('[name="again"]', PASS);
+  app.submit('#sync-form');
+  await app.until(() => app.q('#recovery-key'), 'recovery key');
+  const key = app.q('#recovery-key').textContent;
+  app.fill('[name="last"]', key.slice(-4));
+  app.submit('#sync-form');
+  await app.until(() => /server/.test(syncError(app)), 'the failure is shown');
+  app.submit('#sync-form');
+  await app.until(() => /Up to date/.test(syncStatus(app)), `synced on the second try (${syncError(app)})`);
+  assert.ok(srv.row()?.keys, 'the keys were saved');
+});
+
+test('closing the unlock step while it is unlocking waits for it, so nothing is half signed out', async t => {
+  const srv = syncServer();
+  const phoneJar = new Map(), deskJar = new Map();
+  const phone = await boot(saved3(), { fetch: srv.fetchFor(phoneJar) });
+  t.after(() => phone.dom.window.close());
+  await srv.signIn(phoneJar);
+  await setUpSync(phone);
+  let hold = null;
+  const deskFetch = async (url, init) => {
+    if (hold && /api\/state/.test(url)) { await hold.promise; hold = null; }
+    return srv.fetchFor(deskJar)(url, init);
+  };
+  const desk = await boot(null, { fetch: deskFetch });
+  t.after(() => desk.dom.window.close());
+  await srv.signIn(deskJar);
+  await desk.navigate('/settings?sync=signed-in');
+  await desk.until(() => desk.q('#sync-form [name="secret"]'), 'unlock form');
+  let release;
+  hold = { promise: new Promise(resolve => { release = resolve; }) };
+  desk.fill('[name="secret"]', PASS);
+  desk.submit('#sync-form');
+  desk.click('#dialog [data-action="close-dialog"]');
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(srv.requests.includes('DELETE /api/account?unused=1'), false, 'not signed out while unlocking');
+  release();
+  await desk.until(() => /Up to date/.test(syncStatus(desk)), 'the passphrase was right, so sync is on');
+  assert.equal(desk.stored().products.length, 3);
+  assert.ok(header(desk).avatar);
+});
+
+test('a server failure while turning on sync offers to try again instead of signing out', async t => {
+  const srv = syncServer();
+  const phoneJar = new Map(), deskJar = new Map();
+  const phone = await boot(saved3(), { fetch: srv.fetchFor(phoneJar) });
+  t.after(() => phone.dom.window.close());
+  await srv.signIn(phoneJar);
+  await setUpSync(phone);
+  let failState = false;
+  const deskFetch = async (url, init) => {
+    if (failState && /api\/state/.test(url)) { failState = false; return new Response('', { status: 503 }); }
+    return srv.fetchFor(deskJar)(url, init);
+  };
+  // This device's items were synced with another account, so it asks whether to mix them in.
+  const desk = await boot(saved3(), { fetch: deskFetch, before: w => w.localStorage.setItem('bare-sync-v1', JSON.stringify({ v: 1, accountId: 'someone-else', active: false })) });
+  t.after(() => desk.dom.window.close());
+  await srv.signIn(deskJar);
+  await desk.navigate('/settings?sync=signed-in');
+  await unlockSync(desk);
+  await desk.until(() => desk.q('[data-action="data:sync-replace"]'), 'the choice');
+  failState = true;
+  desk.click('[data-action="data:sync-replace"]');
+  await desk.until(() => /isn’t on yet/.test(desk.q('#dialog-title')?.textContent ?? ''), 'the failure is explained');
+  assert.match(desk.q('#dialog').textContent, /Couldn’t reach Bare’s server/);
+  assert.ok(desk.q('#dialog [data-action="data:sync-merge"]'), 'adding them instead is offered too');
+  assert.equal(desk.w.document.activeElement.dataset.action, 'data:sync-replace', 'Try again is focused');
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.ok(header(desk).avatar, 'still signed in');
+  assert.equal(srv.requests.includes('DELETE /api/account?unused=1') || !deskJar.has('__Host-bare_session'), false, 'not signed out');
+  desk.click('#dialog [data-action="data:sync-replace"]');
+  await desk.until(() => /Up to date/.test(syncStatus(desk)), 'sync is on after trying again');
+});
+
+test('closing the try-again step signs out, as the passphrase step does', async t => {
+  const srv = syncServer();
+  const phoneJar = new Map(), deskJar = new Map();
+  const phone = await boot(saved3(), { fetch: srv.fetchFor(phoneJar) });
+  t.after(() => phone.dom.window.close());
+  await srv.signIn(phoneJar);
+  await setUpSync(phone);
+  let failState = false;
+  const deskFetch = async (url, init) => {
+    if (failState && /api\/state/.test(url)) { failState = false; return new Response('', { status: 503 }); }
+    return srv.fetchFor(deskJar)(url, init);
+  };
+  const desk = await boot(saved3(), { fetch: deskFetch, before: w => w.localStorage.setItem('bare-sync-v1', JSON.stringify({ v: 1, accountId: 'someone-else', active: false })) });
+  t.after(() => desk.dom.window.close());
+  await srv.signIn(deskJar);
+  await desk.navigate('/settings?sync=signed-in');
+  await unlockSync(desk);
+  await desk.until(() => desk.q('[data-action="data:sync-replace"]'), 'the choice');
+  failState = true;
+  desk.click('[data-action="data:sync-replace"]');
+  await desk.until(() => /isn’t on yet/.test(desk.q('#dialog-title')?.textContent ?? ''), 'the failure is explained');
+  desk.click('#dialog [data-action="close-dialog"]');
+  await desk.until(() => header(desk).signIn, 'signed out');
+  assert.ok(srv.row()?.blob, 'the account keeps its synced items');
+  assert.equal(desk.stored().products.length, 3, 'this device’s items were never mixed in, so they stay');
+});
+
+/** A device with sync on whose key is gone (e.g. the browser cleared it): the same items and sync record, a fresh key store. */
+async function lockedDevice(t, { edit } = {}) {
+  const srv = syncServer();
+  const jar = new Map();
+  const first = await boot(saved3(), { fetch: srv.fetchFor(jar), before: w => { w.indexedDB = fakeIDB(); } });
+  t.after(() => first.dom.window.close());
+  await srv.signIn(jar);
+  await setUpSync(first);
+  const items = first.stored(), meta = first.w.localStorage.getItem('bare-sync-v1');
+  if (edit) items.products[0].title = 'Changed here, never synced';
+  first.dom.window.close();
+  const app = await boot(items, { fetch: srv.fetchFor(jar), before: w => { w.indexedDB = fakeIDB(); w.localStorage.setItem('bare-sync-v1', meta); w.localStorage.setItem('bare-account-v1', '{"picture":""}'); } });
+  t.after(() => app.dom.window.close());
+  await app.until(() => app.q('#sync-form [name="secret"]'), 'a locked device asks for the passphrase by itself');
+  return { srv, jar, app };
+}
+
+test('a locked device whose session ended shows Sign in, not the account, and keeps its items', async t => {
+  const srv = syncServer();
+  const jar = new Map();
+  const first = await boot(saved3(), { fetch: srv.fetchFor(jar), before: w => { w.indexedDB = fakeIDB(); } });
+  t.after(() => first.dom.window.close());
+  await srv.signIn(jar);
+  await setUpSync(first);
+  const items = first.stored(), meta = first.w.localStorage.getItem('bare-sync-v1');
+  first.dom.window.close();
+  jar.clear(); // the session expired
+  const app = await boot(items, { fetch: srv.fetchFor(jar), before: w => { w.indexedDB = fakeIDB(); w.localStorage.setItem('bare-sync-v1', meta); w.localStorage.setItem('bare-account-v1', '{"picture":""}'); } });
+  t.after(() => app.dom.window.close());
+  await app.until(() => header(app).signIn, 'the header shows Sign in');
+  assert.equal(JSON.parse(app.w.localStorage.getItem('bare-sync-v1')).active, false, 'sync is off here');
+  assert.equal(app.stored().products.length, 3, 'nothing was removed');
+  assert.equal(app.q('#dialog').open, false, 'no passphrase prompt without a session');
+});
+
+test('New recovery key saves a key that replaces the old one', async t => {
+  const srv = syncServer();
+  const jar = new Map();
+  const app = await boot(saved3(), { fetch: srv.fetchFor(jar) });
+  t.after(() => app.dom.window.close());
+  await srv.signIn(jar);
+  const oldKey = await setUpSync(app);
+  const before = srv.row().keys;
+  app.click('[data-action="data:sync-new-recovery"]');
+  await app.until(() => app.q('[data-action="data:sync-new-recovery-confirm"]'), 'confirm');
+  app.click('[data-action="data:sync-new-recovery-confirm"]');
+  await app.until(() => app.q('#recovery-key'), 'new recovery key');
+  const key = app.q('#recovery-key').textContent;
+  assert.notEqual(key, oldKey);
+  app.fill('[name="last"]', key.slice(-4));
+  app.submit('#sync-form');
+  await app.until(() => /New recovery key saved/.test(app.q('#toast').textContent), `saved (${syncError(app)})`);
+  assert.notEqual(srv.row().keys, before, 'the server has the new wrapped key');
+});
+
+test('closing the passphrase prompt on a locked device signs out and clears it when nothing would be lost', async t => {
+  const { srv, app } = await lockedDevice(t);
+  app.click('#dialog [data-action="close-dialog"]');
+  await app.until(() => header(app).signIn, 'signed out');
+  assert.equal(app.stored().products.length, 0, 'the browser is cleared');
+  assert.ok(srv.row()?.blob, 'everything is still in the synced account');
+  assert.match(app.q('#toast').textContent, /safe in your synced account/);
+});
+
+test('closing the passphrase prompt on a locked device with unsynced changes asks before deleting them', async t => {
+  const { srv, app } = await lockedDevice(t, { edit: true });
+  app.click('#dialog [data-action="close-dialog"]');
+  await app.until(() => /only on this device/.test(app.q('#dialog-title')?.textContent ?? ''), 'warned');
+  assert.equal(app.stored().products[0].title, 'Changed here, never synced', 'nothing deleted yet');
+  assert.equal(app.w.document.activeElement.dataset.action, 'data:sync-unlock', 'unlocking is the default');
+  const revBefore = srv.row().rev;
+  app.click('[data-action="data:sync-unlock"]');
+  await unlockSync(app);
+  await app.until(() => JSON.parse(app.w.localStorage.getItem('bare-sync-v1')).base?.products?.[0]?.title === 'Changed here, never synced' && srv.row().rev > revBefore, 'the change reached the account after unlocking');
+  assert.ok(header(app).avatar, 'still signed in');
+});
+
+test('a locked device with unsynced changes can still be signed out knowingly', async t => {
+  const { app } = await lockedDevice(t, { edit: true });
+  app.click('#dialog [data-action="close-dialog"]');
+  await app.until(() => app.q('[data-action="data:sync-signout-anyway"]'), 'warned');
+  app.click('[data-action="data:sync-signout-anyway"]');
+  await app.until(() => header(app).signIn, 'signed out');
+  assert.equal(app.stored().products.length, 0);
 });
