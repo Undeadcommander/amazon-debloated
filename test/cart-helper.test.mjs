@@ -6,7 +6,7 @@ import { runInNewContext } from 'node:vm';
 const worker = await readFile(new URL('../extension/worker.js', import.meta.url), 'utf8');
 const manifest = JSON.parse(await readFile(new URL('../extension/manifest.json', import.meta.url), 'utf8'));
 const EXTENSION_ID = 'bare-bridge-test';
-const bare = { id: EXTENSION_ID, url: 'https://undeadcommander.github.io/amazon-debloated/#/cart', frameId: 0, tab: { id: 3 } };
+const bare = { id: EXTENSION_ID, url: 'https://bare-shop.pages.dev/#/cart', frameId: 0, tab: { id: 3 } };
 const amazon = { id: EXTENSION_ID, url: 'https://www.amazon.com/gp/cart/view.html', tab: { id: 7 }, frameId: 0 };
 const items = [{ id: 'B012345678', quantity: 2 }, { id: 'B087654321', quantity: 3 }];
 const request = (type, payload = {}) => ({ type: 'bare:request', request: { type, payload } });
@@ -68,7 +68,7 @@ test('the worker answers only top-level Bare pages listed in the manifest bridge
   const helper = launchWorker();
   for (const sender of [
     { ...bare, url: 'https://another.example/amazon-debloated/' },
-    { ...bare, url: 'https://undeadcommander.github.io/another-app/' },
+    { ...bare, url: 'https://undeadcommander.github.io/amazon-debloated/' },
     { ...bare, url: 'http://127.0.0.1:3000/' },
     { ...bare, url: 'https://preview-branch.bare-shop.pages.dev/' },
     { ...bare, url: 'https://bare-shop.pages.dev.evil.example/' },
