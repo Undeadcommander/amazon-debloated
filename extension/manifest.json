@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Bare Bridge",
   "description": "Fast, ad-free Amazon US search, product pages, and cart handoff for the Bare shopping app. No affiliate tags.",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "minimum_chrome_version": "121",
   "permissions": [
     "storage",
@@ -23,8 +23,7 @@
   "content_scripts": [
     {
       "matches": [
-        "https://bare-shop.pages.dev/*",
-        "https://undeadcommander.github.io/amazon-debloated/*"
+        "https://bare-shop.pages.dev/*"
       ],
       "js": [
         "bridge.js"
