@@ -6,6 +6,7 @@ import * as core from '../public/core.js';
 import { createBridge } from '../public/bridge.js';
 import * as cacheModule from '../public/cache.js';
 import * as diagnosticsModule from '../public/diagnostics.js';
+import * as dataModule from '../public/data.js';
 import { fakeIDB } from './fixtures/fake-idb.mjs';
 
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -41,12 +42,14 @@ async function boot(savedState, { bridge, idb, now } = {}) {
   w.__core = now ? { ...core, createCache: (max, ttl) => core.createCache(max, ttl, now) } : core;
   w.__cache = { ...cacheModule, createStore: options => cacheModule.createStore({ ...options, ...(idb && { idb }), ...(now && { now }) }) };
   w.__diagnostics = diagnosticsModule;
+  w.__data = { createDataTools: app => dataModule.createDataTools(Object.create(app, { win: { value: w } })) }; // keeps app's state getter/setter live
   w.__bridge = { createBridge: win => createBridge(win, { pingTimeout: 40 }) };
   const source = (await readFile(new URL('../public/app.js', import.meta.url), 'utf8'))
     .replace(/^import \{([^}]+)\} from '.\/core.js';/m, 'const {$1} = window.__core;')
     .replace(/^import \{([^}]+)\} from '.\/bridge.js';/m, 'const {$1} = window.__bridge;')
     .replace(/^import \{([^}]+)\} from '.\/cache.js';/m, 'const {$1} = window.__cache;')
-    .replace(/^import \{([^}]+)\} from '.\/diagnostics.js';/m, 'const {$1} = window.__diagnostics;');
+    .replace(/^import \{([^}]+)\} from '.\/diagnostics.js';/m, 'const {$1} = window.__diagnostics;')
+    .replace("import('./data.js')", 'Promise.resolve(window.__data)');
   w.eval(source);
   const q = selector => w.document.querySelector(selector);
   const qa = selector => [...w.document.querySelectorAll(selector)];
@@ -1001,4 +1004,166 @@ test('delete all items also clears cached Amazon data', async t => {
   await app.navigate('/search?q=lamp');
   await app.until(() => app.cards().length === 1, 'cards again');
   assert.equal(app.requests.filter(r => r.type === 'search').length, 2);
+});
+
+// ---- Phase 0: backup file, restore, and cart links ----
+const saved3 = () => ({
+  products: [{ id: 'B000000001', title: 'Item 1', price: 11, image: IMG }, { id: 'B000000002', title: '<b>Item 2</b>', price: 12 }, { id: 'B000000003', title: 'Item 3' }],
+  lists: [{ id: 'saved', name: 'Saved for later', items: ['B000000003'] }],
+  cart: [{ id: 'B000000001', quantity: 2 }, { id: 'B000000002', quantity: 1 }],
+});
+const chooseFile = async (app, text, name = 'bare-backup.json') => {
+  const input = app.q('#restore-file');
+  Object.defineProperty(input, 'files', { configurable: true, value: [new app.w.File([text], name, { type: 'application/json' })] });
+  input.dispatchEvent(new app.w.Event('change', { bubbles: true }));
+  await wait(30);
+};
+
+test('Your data shows counts and downloads a backup file of everything saved', async t => {
+  const app = await boot(saved3()); t.after(() => app.dom.window.close());
+  assert.equal(app.q('.footer a[href="#/settings"]').textContent, 'Your data');
+  const downloads = [];
+  let blob;
+  app.w.URL.createObjectURL = value => { blob = value; return 'blob:http://localhost:3000/backup'; };
+  app.w.URL.revokeObjectURL = () => {};
+  app.w.HTMLAnchorElement.prototype.click = function () { downloads.push({ href: this.href, download: this.download, attached: this.isConnected }); };
+  await app.navigate('/settings');
+  await app.until(() => app.q('.data-tools'), 'settings');
+  assert.equal(app.w.document.title, 'Your data — Bare');
+  assert.match(app.q('.diag').textContent, /Saved products3[^]*Lists1[^]*Cart items2/);
+  app.click('[data-action="data:backup-download"]');
+  await app.until(() => downloads.length, 'download');
+  assert.match(downloads[0].download, /^bare-backup-\d{4}-\d{2}-\d{2}\.json$/);
+  assert.equal(downloads[0].attached, true);
+  const backup = JSON.parse(await blob.text());
+  assert.equal(backup.format, 'bare-backup');
+  assert.deepEqual(backup.data, core.normalizeState(saved3()));
+  assert.match(app.q('#toast').textContent, /Backup downloaded/);
+});
+
+test('restoring a backup asks first, then merges or replaces', async t => {
+  const app = await boot({ products: [{ id: 'B000000009', title: 'Already here' }], cart: [{ id: 'B000000009', quantity: 1 }] });
+  t.after(() => app.dom.window.close());
+  const backup = JSON.stringify(core.makeBackup(saved3()));
+  await app.navigate('/settings');
+  await app.until(() => app.q('#restore-file'), 'settings');
+  await chooseFile(app, backup);
+  assert.equal(app.q('#dialog-title').textContent, 'Restore this backup?');
+  assert.match(app.q('#dialog').textContent, /3 products, 1 list and 2 cart items/);
+  assert.equal(app.stored().products.length, 1, 'nothing changes before choosing');
+  app.click('[data-action="data:restore-merge"]');
+  assert.equal(app.q('#dialog').open, false);
+  assert.deepEqual(app.stored().products.map(p => p.id), ['B000000009', 'B000000001', 'B000000002', 'B000000003']);
+  assert.equal(app.q('#cart-count').textContent, '4');
+  assert.match(app.q('#toast').textContent, /Added 3 products, 2 cart items\./);
+  assert.match(app.q('.diag').textContent, /Saved products4/, 'the page re-rendered with the new counts');
+  await chooseFile(app, backup);
+  app.click('[data-action="data:restore-replace"]');
+  assert.deepEqual(app.stored(), core.normalizeState(saved3()));
+  assert.match(app.q('#toast').textContent, /Backup restored/);
+});
+
+test('a file that is not a backup, or is too large, changes nothing', async t => {
+  const app = await boot(saved3()); t.after(() => app.dom.window.close());
+  await app.navigate('/settings');
+  await app.until(() => app.q('#restore-file'), 'settings');
+  await chooseFile(app, '{"products":[]}');
+  assert.equal(app.q('#dialog').open, false);
+  assert.match(app.q('#toast').textContent, /not a Bare backup/);
+  await chooseFile(app, 'x'.repeat(core.MAX_BACKUP_BYTES + 1));
+  assert.match(app.q('#toast').textContent, /too large/);
+  assert.deepEqual(app.stored(), saved3());
+});
+
+test('a failed write during restore keeps the dialog open and the data unchanged', async t => {
+  const app = await boot(saved3()); t.after(() => app.dom.window.close());
+  await app.navigate('/settings');
+  await app.until(() => app.q('#restore-file'), 'settings');
+  await chooseFile(app, JSON.stringify(core.makeBackup({ products: [{ id: 'B000000008', title: 'New' }] })));
+  app.w.Storage.prototype.setItem = () => { throw new Error('QuotaExceededError'); };
+  app.click('[data-action="data:restore-replace"]');
+  assert.equal(app.q('#dialog').open, true);
+  assert.match(app.q('#restore-error').textContent, /nothing changed/);
+  assert.equal(app.q('#cart-count').textContent, '3');
+});
+
+test('a cart sent as a link is shown first, then added to the cart on another device', async t => {
+  const sender = await boot(saved3()); t.after(() => sender.dom.window.close());
+  await sender.navigate('/cart');
+  sender.click('[data-action="data:share-cart"]');
+  await sender.until(() => sender.q('#share-link'), 'share dialog');
+  const link = sender.q('#share-link').value;
+  assert.match(link, /^http:\/\/localhost:3000\/#\/import\?cart=v1\.[\w-]+$/);
+  assert.match(sender.q('#dialog').textContent, /add 2 products/);
+  sender.click('[data-action="data:copy-link"]');
+  await sender.until(() => /copy the link/.test(sender.q('#toast').textContent), 'copy fallback');
+
+  const receiver = await boot({ products: [{ id: 'B000000001', title: 'My own title' }], cart: [{ id: 'B000000001', quantity: 5 }] });
+  t.after(() => receiver.dom.window.close());
+  await receiver.navigate(new URL(link).hash.slice(1));
+  await receiver.until(() => receiver.q('[data-action="data:confirm-import"]'), 'import page');
+  assert.equal(receiver.w.document.title, 'Add to cart — Bare');
+  assert.match(receiver.q('main').textContent, /3 items\. Nothing changes/);
+  assert.equal(receiver.q('main b'), null, 'titles from a link are text, not markup');
+  assert.match(receiver.q('main').textContent, /<b>Item 2<\/b>/);
+  assert.equal(receiver.stored().cart.length, 1, 'nothing changes before confirming');
+  receiver.click('[data-action="data:confirm-import"]');
+  await wait(20);
+  assert.equal(receiver.w.location.hash, '#/cart');
+  assert.deepEqual(receiver.stored().cart, [{ id: 'B000000001', quantity: 5 }, { id: 'B000000002', quantity: 1 }]);
+  assert.equal(receiver.stored().products.find(p => p.id === 'B000000001').title, 'My own title');
+  assert.match(receiver.q('#toast').textContent, /Added 1 product to your cart/);
+});
+
+test('a damaged cart link explains itself and changes nothing', async t => {
+  const app = await boot(saved3()); t.after(() => app.dom.window.close());
+  await app.navigate('/import?cart=v1.broken!!');
+  await app.until(() => /didn’t work/.test(app.q('h1')?.textContent ?? ''), 'error page');
+  assert.equal(app.q('[data-action="data:confirm-import"]'), null);
+  assert.deepEqual(app.stored(), saved3());
+});
+
+test('a link that only raises quantities says so, and a failed save adds nothing', async t => {
+  const link = `/import?cart=${core.encodeCart([{ id: 'B000000001', quantity: 4 }], [{ id: 'B000000001', title: 'Item 1' }])}`;
+  const app = await boot({ products: [{ id: 'B000000001', title: 'Item 1' }], cart: [{ id: 'B000000001', quantity: 1 }] });
+  t.after(() => app.dom.window.close());
+  await app.navigate(link);
+  await app.until(() => app.q('[data-action="data:confirm-import"]'), 'import page');
+  const setItem = app.w.Storage.prototype.setItem;
+  app.w.Storage.prototype.setItem = () => { throw new Error('QuotaExceededError'); };
+  app.click('[data-action="data:confirm-import"]');
+  assert.match(app.q('#toast').textContent, /nothing changed/);
+  assert.equal(app.q('#cart-count').textContent, '1');
+  assert.ok(app.q('[data-action="data:confirm-import"]'), 'still on the import page');
+  app.w.Storage.prototype.setItem = setItem;
+  app.click('[data-action="data:confirm-import"]');
+  assert.match(app.q('#toast').textContent, /Raised the quantity of 1 product\./);
+  assert.deepEqual(app.stored().cart, [{ id: 'B000000001', quantity: 4 }]);
+});
+
+test('a change from another tab leaves the restore question open, and focus lands on the page after restoring', async t => {
+  const app = await boot(saved3()); t.after(() => app.dom.window.close());
+  await app.navigate('/settings');
+  await app.until(() => app.q('#restore-file'), 'settings');
+  await chooseFile(app, JSON.stringify(core.makeBackup({ products: [{ id: 'B000000008', title: 'New' }] })));
+  const next = JSON.stringify({ ...saved3(), cart: [] });
+  app.w.localStorage.setItem(core.STORAGE_KEY, next);
+  app.w.dispatchEvent(new app.w.StorageEvent('storage', { key: core.STORAGE_KEY, newValue: next }));
+  assert.equal(app.q('#dialog').open, true);
+  app.click('[data-action="data:restore-merge"]');
+  assert.equal(app.w.document.activeElement, app.q('#main'));
+  assert.deepEqual(app.stored().cart, [], 'the merge started from the newest data');
+  assert.ok(app.stored().products.some(p => p.id === 'B000000008'));
+});
+
+test('if the data tools fail to load, Bare says so and tries again next time', async t => {
+  const app = await boot(saved3()); t.after(() => app.dom.window.close());
+  const real = app.w.__data;
+  app.w.__data = { then(_, reject) { reject(new Error('offline')); } }; // the dynamic import rejects
+  await app.navigate('/settings');
+  await app.until(() => /Couldn’t load/.test(app.q('#toast').textContent), 'load error');
+  app.w.__data = real;
+  await app.navigate('/cart');
+  await app.navigate('/settings');
+  await app.until(() => app.q('.data-tools'), 'settings after retry');
 });

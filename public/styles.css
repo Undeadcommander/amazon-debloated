@@ -215,6 +215,13 @@
   .diag dt { font-size: 11px; color: var(--muted); }
   .diag dd { margin: 4px 0 0; font-size: 14px; overflow-wrap: anywhere; }
   .diag-title { margin: 36px 0 14px; font-size: 18px; }
+  .data-tools { display: flex; flex-wrap: wrap; gap: 12px; }
+  .file-button { position: relative; cursor: pointer; }
+  .file-button:focus-within { outline: 3px solid var(--accent); outline-offset: 4px; }
+  .data-note { margin-top: 18px; font-size: 12px; line-height: 1.7; max-width: 640px; }
+  .import-quantity { margin-top: 6px; font-size: 12px; }
+  .import-actions { margin: 26px 0 10px; }
+  #share-link { font-size: 12px; text-overflow: ellipsis; }
   .price-row .price { display: block; margin: 0; }
   .stock { font-size: 13px; color: var(--notice-text); }
   .variants { display: grid; gap: 12px; margin: 20px 0 0; }

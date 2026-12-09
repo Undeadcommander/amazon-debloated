@@ -49,6 +49,8 @@ Until the store listings are live, install it manually:
 
 Bare keeps the pages it has fetched in your browser (IndexedDB, up to 300 entries) so repeat visits are instant: under 10 minutes old is used as is, up to 7 days old is shown immediately and refreshed in the background, and older is dropped. It also quietly warms product pages when you hover, press, touch or focus a product link (at most 2 at a time and 12 a minute, never on Save-Data). Product pages show Amazon's coupon line when there is one. `#/diagnostics` (linked from the footer) shows the bridge status, the last 20 requests (no queries or product numbers), and a **Clear cached Amazon data** button.
 
+Your products, lists and cart live only in this browser. **Your data** (`#/settings`, linked from the footer) downloads them as a backup file and restores one, either merged with what is already there or replacing it. **Send to another device** on the cart page makes a link that carries the cart inside the URL fragment (`#/import?cart=…`), so it never reaches a server; opening it shows the products first and adds them only when you confirm. Both work without an account and without Bare Bridge, so a cart started on a phone can be finished on a desktop with the extension.
+
 Amazon can still require choosing an option or seller; use **View on Amazon** for those items. The local cart holds up to 50 distinct products and 99 units each.
 
 ## Verify

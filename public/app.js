@@ -471,6 +471,7 @@ function renderCart() {
       <p id="amazon-transfer-note">${transferNote()}</p>
       <button class="button accent" data-action="transfer-amazon" aria-describedby="amazon-transfer-note" ${openingAmazon ? 'disabled' : ''}>${transferLabel()}</button>
       <a class="button secondary" href="${CART_URL}" target="_blank" rel="noopener noreferrer">Open Amazon cart ${icon('external')}</a>
+      <button class="button secondary" data-action="data:share-cart">Send to another device</button>
     </aside></div>`;
 }
 
@@ -512,6 +513,17 @@ function showSetup() {
     <div class="form-actions"><button class="button" data-action="close-dialog">Done</button></div>`);
 }
 
+// ---- Your data, backups and cart links live in data.js, loaded on first use (actions named "data:…") ----
+let dataTools, dataLoad;
+function withData(run) {
+  if (dataTools) return run(dataTools); // synchronous once loaded, so clicks keep their user activation
+  dataLoad ??= import('./data.js').then(m => dataTools = m.createDataTools({
+    get state() { return state; }, set state(next) { state = next; storageProblem = false; updateNav(); },
+    render, toast, openDialog, dialog, main, route, productById, esc, thumb, priceHtml, artClass, empty,
+  }), () => { dataLoad = null; toast('Couldn’t load this part of Bare. Check your connection and try again.'); });
+  return dataLoad.then(tools => tools && run(tools));
+}
+
 // ---- Diagnostics (#/diagnostics): local only, and free of queries and ASINs ----
 async function renderDiagnostics(id) {
   const [ping, entries, estimate] = await Promise.all([
@@ -545,6 +557,7 @@ function render({ focus = false } = {}) {
   else if (list) renderList(list);
   else if (path === '/cart') renderCart();
   else if (path === '/diagnostics') void renderDiagnostics(id);
+  else if (path === '/settings' || path === '/import') void withData(d => { if (id === renderId) d.render(path); });
   else if (asin) renderProduct(asin, id);
   else main.innerHTML = `<div class="page-head"><h1>Nothing here.</h1></div>${empty('This page has moved on.', 'The product or list may have been removed from this device.', '<a class="button" href="#/">Back to browsing</a>')}`;
   updateNav();
@@ -603,6 +616,7 @@ document.addEventListener('click', event => {
     if (image && big) { big.src = imageUrl(image, 'detail'); main.querySelectorAll('.thumb-btn').forEach(b => b.setAttribute('aria-pressed', String(b === button))); }
   }
   if (action === 'edit-product') importDialog(productById(id));
+  if (action.startsWith('data:')) void withData(d => d.act(action));
   if (action === 'clear-cache') void clearCache().then(() => { if (route().path === '/diagnostics') render(); toast('Cached Amazon data cleared.'); });
   if (action === 'delete-all') {
     const n = state.products.length;
@@ -746,6 +760,8 @@ document.addEventListener('submit', async event => {
   }
 });
 
+document.addEventListener('change', event => { if (event.target.id === 'restore-file') void withData(d => d.chooseBackup(event.target)); });
+
 dialog.addEventListener('click', event => {
   if (event.target !== dialog) return;
   const rect = dialog.getBoundingClientRect();
@@ -777,7 +793,7 @@ window.addEventListener('storage', event => {
   if (JSON.stringify(next) === JSON.stringify(state)) return;
   state = next;
   render();
-  if (dialog.open && !dialog.querySelector('#import-form, #list-form')) dialog.close();
+  if (dialog.open && !dialog.querySelector('#import-form, #list-form, #restore-error')) dialog.close();
   toast('Updated from another tab.');
 });
 
