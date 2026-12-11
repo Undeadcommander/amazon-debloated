@@ -15,10 +15,11 @@ const IMG = '71k0d1eTetL';
  * Boots the real index.html + app.js in jsdom. Pass `bridge` ({ search, product, suggest, 'cart:open' } handlers) to
  * simulate the Bare Bridge extension; handlers may throw a protocol error code string.
  */
-async function boot(savedState, { bridge, idb, now } = {}) {
+async function boot(savedState, { bridge, idb, now, userAgent, installed = () => true } = {}) {
   const html = await readFile(new URL('../public/index.html', import.meta.url), 'utf8');
   const dom = new JSDOM(html, { url: 'http://localhost:3000/', runScripts: 'outside-only', pretendToBeVisual: true });
   const w = dom.window;
+  if (userAgent) Object.defineProperty(w.navigator, 'userAgent', { value: userAgent });
   w.scrollTo = () => {};
   w.HTMLDialogElement.prototype.showModal = function () { this.open = true; };
   w.HTMLDialogElement.prototype.close = function () { this.open = false; };
@@ -26,7 +27,7 @@ async function boot(savedState, { bridge, idb, now } = {}) {
   const requests = [];
   if (bridge) {
     w.addEventListener('message', event => {
-      if (event.data?.channel !== 'bare-bridge' || event.data.direction !== 'request') return;
+      if (event.data?.channel !== 'bare-bridge' || event.data.direction !== 'request' || !installed()) return;
       const m = JSON.parse(JSON.stringify(event.data)); // plain objects, not jsdom-realm ones
       if (m.type !== 'ping') requests.push({ type: m.type, payload: m.payload });
       const handler = m.type === 'ping' ? () => ({ ready: true, version: '2.0.0' }) : bridge[m.type];
@@ -135,7 +136,7 @@ test('without the bridge, local filtering, the Amazon fallback, and import still
   assert.equal(app.cards().length, 2);
   assert.match(q('.notice').textContent, /Bare Bridge/);
   click('.notice [data-action="setup"]');
-  assert.match(q('#dialog').textContent, /Store listings for Chrome, Edge and Firefox are coming soon/);
+  assert.match(q('#dialog').textContent, /Store listings for Chrome and Edge are coming soon/);
   click('[data-action="close-dialog"]');
   await navigate('/search?q=lamp');
   assert.match(q('main').textContent, /Bare Bridge/);
@@ -222,9 +223,60 @@ test('a browser without the bridge shows setup and keeps the manual option avail
   assert.equal(app.q('#dialog a[download]').getAttribute('href'), './bare-cart-helper.zip');
   assert.doesNotMatch(app.q('#dialog').innerHTML, /github\.io/);
   assert.match(app.q('#dialog').textContent, /Bare Bridge/);
-  assert.match(app.q('#dialog').textContent, /Store listings for Chrome, Edge and Firefox are coming soon\./);
+  assert.match(app.q('#dialog').textContent, /Store listings for Chrome and Edge are coming soon\./);
+  const amo = app.q('#dialog a[href="https://addons.mozilla.org/firefox/addon/bare-bridge/"]');
+  assert.ok(amo, 'Firefox Add-ons link');
+  assert.equal(amo.target, '_blank');
+  assert.equal(amo.rel, 'noopener noreferrer');
   assert.equal(app.q('.cart-item a[target="_blank"]').href, 'https://www.amazon.com/dp/B012345678');
   assert.deepEqual(app.stored(), saved);
+});
+
+test('desktop Firefox gets the Firefox Add-ons install instead of the unpacked ZIP', async t => {
+  const saved = { products: [{ id: 'B012345678', title: 'Desk lamp', price: 20 }], lists: [], cart: [{ id: 'B012345678', quantity: 1 }] };
+  const app = await boot(saved, { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:146.0) Gecko/20100101 Firefox/146.0' });
+  t.after(() => app.dom.window.close());
+  await app.navigate('/cart');
+  await app.settle();
+  app.click('[data-action="transfer-amazon"]');
+  assert.equal(app.q('#dialog').open, true);
+  assert.equal(app.q('#dialog a[download]'), null);
+  assert.doesNotMatch(app.q('#dialog').textContent, /Load unpacked|coming soon/);
+  const install = app.q('#dialog a.button.accent');
+  assert.match(install.textContent, /Add to Firefox/);
+  assert.equal(install.href, 'https://addons.mozilla.org/firefox/addon/bare-bridge/');
+  assert.equal(install.rel, 'noopener noreferrer');
+});
+
+test('Firefox for Android keeps the desktop instructions (the add-on is desktop only)', async t => {
+  const app = await boot(null, { userAgent: 'Mozilla/5.0 (Android 15; Mobile; rv:146.0) Gecko/146.0 Firefox/146.0' });
+  t.after(() => app.dom.window.close());
+  await app.settle();
+  app.click('[data-action="setup"]');
+  assert.ok(app.q('#dialog a[download]'));
+  assert.doesNotMatch(app.q('#dialog').textContent, /Add to Firefox/);
+});
+
+test('a bridge installed while Bare is open connects without a reload', async t => {
+  let present = false;
+  const saved = { products: [{ id: 'B012345678', title: 'Desk lamp', price: 20 }], lists: [], cart: [{ id: 'B012345678', quantity: 1 }] };
+  const app = await boot(saved, { bridge: { 'cart:open': () => ({ opened: true }) }, installed: () => present });
+  t.after(() => app.dom.window.close());
+  await app.navigate('/cart');
+  await app.settle();
+  const transfer = '[data-action="transfer-amazon"]';
+  assert.match(app.q(transfer).textContent, /Set up Amazon transfer/);
+  app.click(transfer);
+  assert.ok(app.q('#dialog #bridge-setup'));
+  // The extension's content script arrives in the open tab and announces itself.
+  present = true;
+  app.w.dispatchEvent(new app.w.MessageEvent('message', { data: { channel: 'bare-bridge', direction: 'announce', version: '2.0.0' }, origin: app.w.location.origin, source: app.w }));
+  assert.equal(app.q('#dialog').open, false);
+  assert.match(app.q(transfer).textContent, /Continue to Amazon/);
+  assert.match(app.q('#toast').textContent, /Bare Bridge is connected/);
+  app.click(transfer);
+  await app.until(() => app.requests.some(r => r.type === 'cart:open'), 'cart:open request');
+  assert.deepEqual(app.requests.find(r => r.type === 'cart:open').payload, { items: [{ id: 'B012345678', quantity: 1 }] });
 });
 
 test('live search renders real cards and hides sponsored results by default', async t => {

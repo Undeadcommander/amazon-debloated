@@ -501,15 +501,21 @@ async function transferToAmazon() {
   }
 }
 
+const AMO = 'https://addons.mozilla.org/firefox/addon/bare-bridge/'; // desktop only, like the listing
 function showSetup() {
-  openDialog('Set up Bare Bridge', `<p>Bare Bridge is a small extension that lets Bare search Amazon live and send your cart to Amazon, using your own browser. No account, no API key, no affiliate tags.</p>
+  const ua = navigator.userAgent, fx = /Firefox\//.test(ua) && !/Android|Mobile/.test(ua);
+  const amo = (text, cls = '') => `<a class="${cls}" href="${AMO}" target="_blank" rel="noopener noreferrer">${text}</a>`;
+  openDialog('Set up Bare Bridge', `<p id="bridge-setup">Bare Bridge is a small extension that lets Bare search Amazon live and send your cart to Amazon, using your own browser. No account, no API key, no affiliate tags.</p>${fx ? `
+    <ol class="transfer-steps"><li>${amo('Open Bare Bridge on Firefox Add-ons')} and select <strong>Add to Firefox</strong>.</li><li>Allow access to <code>amazon.com</code> if Firefox asks.</li><li>Come back here. Bare connects on its own (or reload).</li></ol>
+    <div class="form-actions"><button class="button secondary" data-action="close-dialog">Not now</button>${amo(`Add to Firefox ${icon('external')}`, 'button accent')}</div>` : `
+    <p>On Firefox? ${amo('Get Bare Bridge from Firefox Add-ons')}.</p>
     <ol class="transfer-steps">
       <li><a href="./bare-cart-helper.zip" download>Download Bare Bridge</a> and extract the ZIP.</li>
       <li>On desktop Chrome or Edge, open <code>chrome://extensions</code> or <code>edge://extensions</code>, turn on <strong>Developer mode</strong>, then select <strong>Load unpacked</strong>.</li>
       <li>Choose the extracted folder containing <code>manifest.json</code>, then reload Bare.</li>
     </ol>
-    <p>Store listings for Chrome, Edge and Firefox are coming soon. Until then, you can use <strong>View on Amazon</strong> beside each item.</p>
-    <div class="form-actions"><button class="button" data-action="close-dialog">Done</button></div>`);
+    <p>Store listings for Chrome and Edge are coming soon. Until then, you can use <strong>View on Amazon</strong> beside each item.</p>
+    <div class="form-actions"><button class="button" data-action="close-dialog">Done</button></div>`}`);
 }
 
 // ---- Diagnostics (#/diagnostics): local only, and free of queries and ASINs ----
@@ -783,10 +789,19 @@ window.addEventListener('storage', event => {
 
 render();
 if (storageProblem) toast('Saved data could not be read. Changes may only last for this session.');
-bridge.available().then(ok => {
+function applyBridge(ok) {
   bridgeState = ok ? 'yes' : 'no';
   const { path } = route();
   if (path === '/') { const input = $('#search'); if (input) { input.placeholder = ok ? 'Search Amazon…' : 'Search your products…'; } if (ok) { filters.query = ''; if (input) input.value = ''; } renderResults(); }
   else if (path === '/cart') updateTransferButton();
   else if (path === '/search' && (!ok || !searchParams(route().params).q)) render();
+}
+bridge.available().then(applyBridge);
+// Firefox injects a newly installed bridge into open tabs: connect without a reload.
+rawBridge.onAnnounce(() => {
+  if (bridgeState !== 'no') return;
+  if (dialog.querySelector('#bridge-setup')) dialog.close();
+  const { path } = route();
+  if (path === '/' || path === '/cart') applyBridge(true); else { bridgeState = 'yes'; render(); }
+  toast('Bare Bridge is connected.');
 });

@@ -4,12 +4,21 @@ const fail = code => Object.assign(new Error(code), { code });
 
 export function createBridge(win = window, { pingTimeout = 700 } = {}) {
   const pending = new Map();
+  const announceListeners = new Set();
   let availability;
 
   win.addEventListener('message', event => {
     if (event.source !== win || event.origin !== win.location.origin) return;
     const m = event.data;
-    if (!m || m.channel !== CHANNEL || m.direction !== 'response') return;
+    if (!m || m.channel !== CHANNEL) return;
+    // Firefox injects content scripts into already-open tabs when the extension is installed, so a bridge
+    // can appear after the first ping said "no extension". Its one-time announce flips availability.
+    if (m.direction === 'announce') {
+      availability = Promise.resolve(true);
+      announceListeners.forEach(listener => listener());
+      return;
+    }
+    if (m.direction !== 'response') return;
     const entry = pending.get(m.id);
     if (!entry) return;
     pending.delete(m.id);
@@ -34,5 +43,7 @@ export function createBridge(win = window, { pingTimeout = 700 } = {}) {
     return send(type, payload, timeout);
   }
 
-  return { available, request };
+  const onAnnounce = listener => { announceListeners.add(listener); };
+
+  return { available, request, onAnnounce };
 }
