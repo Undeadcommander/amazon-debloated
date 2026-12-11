@@ -26,6 +26,8 @@ Content script → page (exactly one response per request `id`):
   or whose `channel`/`direction` do not match.
 - Detection: the app sends `ping`; no response within ~700 ms means "no extension" (Tier 0).
   The content script also posts `{ channel: 'bare-bridge', direction: 'announce', version }` once at load.
+  The app treats an announce as "bridge available": Firefox injects a freshly installed add-on into open tabs,
+  so a Bare tab that first saw no extension connects without a reload.
 
 ## Request types
 
