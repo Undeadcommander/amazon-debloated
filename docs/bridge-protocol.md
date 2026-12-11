@@ -118,3 +118,8 @@ the price at checkout." Everything is cleared by **Clear cached Amazon data** on
 | `not-found` | 404 / no such product | "This product is no longer on Amazon" |
 | `unavailable` | network failure, 5xx, or parse failure | "Couldn't reach Amazon" + Open on Amazon link |
 | `bad-request` | payload failed validation | programming error |
+
+A `verify` or `busy` failure opens a circuit breaker (15 s or 30 s, doubling up to 10 min) that answers with the same code
+without contacting Amazon. During a `verify` backoff, one normal-priority request (a person's search, product page or
+**Try again**) may reach Amazon once 5 s have passed since the last attempt, so "Open Amazon once, then try again" works
+right away; low-priority prefetches always wait the backoff out. Any success closes the breaker.
