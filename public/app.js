@@ -16,7 +16,7 @@ const external = (href, label, cls = 'button secondary') => `<a class="${cls}" h
 const ERRORS = {
   verify: 'Amazon wants to confirm this browser. Open Amazon once, then come back and try again.',
   signin: 'Amazon is asking you to sign in. Sign in on Amazon, then come back and try again.',
-  busy: 'Amazon is busy. Try again in a minute.',
+  busy: 'Amazon didn’t answer. Open Amazon once (choose Continue shopping if asked), then try again in a minute.',
   'not-found': 'This product is no longer on Amazon.',
   unavailable: 'Couldn’t reach Amazon. Check your connection and try again.',
   permission: 'Bare Bridge needs access to amazon.com. Open your browser’s extensions menu, allow Bare Bridge on Amazon, then try again.',
@@ -134,7 +134,7 @@ function empty(title, text, actions = '', symbol = 'search') {
 }
 
 function errorBlock(code, openUrl, retry = true) {
-  const extra = code === 'verify' || code === 'signin' ? external(AMAZON_HOME, 'Open Amazon', 'button') : '';
+  const extra = ['verify', 'signin', 'busy'].includes(code) ? external(AMAZON_HOME, 'Open Amazon', 'button') : '';
   return `<div class="status error" role="alert"><p>${esc(errorText(code))}</p><div class="status-actions">${extra}${retry && code !== 'not-found' ? '<button class="button secondary" data-action="retry">Try again</button>' : ''}${external(openUrl, 'Open on Amazon', 'text-button')}</div></div>`;
 }
 

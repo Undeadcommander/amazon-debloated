@@ -75,6 +75,10 @@
     if (path.startsWith('/ap/signin') || path.startsWith('/ap/cvf')) return 'signin';
     if (status === 404) return 'not-found';
     if (/bm-verify|\/_sec\/verify|validateCaptcha|captchacharacters|opfcaptcha/.test(html)) return 'verify';
+    // A browser with no Amazon session gets a bare 503 "Sorry! Something went wrong!" page carrying Amazon's
+    // automated-traffic comment (the same one as on the "Continue shopping" interstitial). Opening Amazon once
+    // fixes it, so it is 'verify', not 'busy'. Real result pages never carry the comment; check errors only.
+    if ((status < 200 || status >= 300) && html.includes('api-services-support@amazon.com')) return 'verify';
     if (status === 503 || status === 429) return 'busy';
     if (status < 200 || status >= 300) return 'unavailable';
     return null;

@@ -154,7 +154,40 @@ test('a success clears the breaker, and an active backoff survives a worker rest
   mode = 'ok';
   const later = launchWorker({ data, session: first.storage });
   assert.equal((await later.send(request('product', { asin: 'B012345678' }), bare)).ok, true);
-  assert.deepEqual(first.storage['bare-breaker'], { until: 0, code: null, strikes: 0 });
+  assert.deepEqual(first.storage['bare-breaker'], { until: 0, code: null, strikes: 0, tried: 0 });
+});
+
+test('after "Open Amazon once", a person\'s retry gets through a verify backoff; prefetches still wait', async () => {
+  let mode = 'verify';
+  const data = (kind, params) => {
+    if (mode === 'verify') throw Object.assign(new Error('verify'), { code: 'verify' });
+    return kind === 'search' ? { q: params.q, page: 1, sort: '', items: [], hasNext: false } : { asin: params.asin, title: 'Lamp' };
+  };
+  const first = launchWorker({ data });
+  assert.deepEqual(await first.send(request('search', { q: 'lamp' }), bare), { ok: false, error: 'verify' });
+  // Straight away, nothing reaches Amazon.
+  assert.deepEqual(await first.send(request('search', { q: 'lamp' }), bare), { ok: false, error: 'verify' });
+  assert.equal(first.calls.length, 1);
+  // The person opens Amazon, passes its check, and comes back more than 5 s later (simulated via a restart).
+  mode = 'ok';
+  first.storage['bare-breaker'].tried -= 6_000;
+  const later = launchWorker({ data, session: first.storage });
+  assert.deepEqual(await later.send(request('product', { asin: 'B012345678', priority: 'low' }), bare), { ok: false, error: 'verify' });
+  assert.equal(later.calls.length, 0, 'prefetches never use the retry');
+  assert.equal((await later.send(request('search', { q: 'lamp' }), bare)).ok, true);
+  assert.equal(later.calls.length, 1);
+  assert.deepEqual(first.storage['bare-breaker'], { until: 0, code: null, strikes: 0, tried: 0 });
+});
+
+test('a retry that is still blocked re-arms the backoff and allows only one attempt per gap', async () => {
+  const first = launchWorker({ data: () => { throw Object.assign(new Error('verify'), { code: 'verify' }); } });
+  await first.send(request('search', { q: 'lamp' }), bare);
+  first.storage['bare-breaker'].tried -= 6_000;
+  const later = launchWorker({ data: () => { throw Object.assign(new Error('verify'), { code: 'verify' }); }, session: first.storage });
+  const results = await Promise.all([later.send(request('search', { q: 'lamp' }), bare), later.send(request('search', { q: 'desk' }), bare)]);
+  assert.deepEqual(results, [{ ok: false, error: 'verify' }, { ok: false, error: 'verify' }]);
+  assert.equal(later.calls.length, 1, 'parallel requests share one retry');
+  assert.equal(first.storage['bare-breaker'].strikes, 2);
 });
 
 test('withheld Amazon host access is reported as permission, without tripping the breaker', async () => {
