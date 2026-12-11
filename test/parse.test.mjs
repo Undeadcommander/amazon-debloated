@@ -93,6 +93,11 @@ test('blocked pages are classified and never treated as results', () => {
   assert.equal(detectBlock({ ...ok, status: 404 }), 'not-found');
   assert.equal(detectBlock({ ...ok, status: 503 }), 'busy');
   assert.equal(detectBlock({ ...ok, status: 500 }), 'unavailable');
+  // What a browser with no Amazon session gets (trimmed from a live response): opening Amazon once fixes it.
+  const noSession = '<!-- To discuss automated access to Amazon data please contact api-services-support@amazon.com. --><!doctype html><html><head><title>Sorry! Something went wrong!</title></head><body><a href="/ref=cs_503_logo"></a></body></html>';
+  assert.equal(detectBlock({ ...ok, status: 503, html: noSession }), 'verify');
+  // The comment only counts on an error response.
+  assert.equal(detectBlock({ ...ok, html: `<html>results ${noSession}</html>` }), null);
 });
 
 test('numbers are parsed strictly', () => {
@@ -218,6 +223,14 @@ test('productCutoff and BareData stop streaming product HTML early without losin
       text: async () => '<html><form action="/errors/validateCaptcha"><input id="captchacharacters"></form></html>',
     });
     await assert.rejects(() => globalThis.BareData.fetchAndParse('product', { asin: 'B088NRLMPV' }), err => err.code === 'verify');
+
+    // A plain no-session 503 is 'verify' too, through the same fetch path searches use.
+    globalThis.fetch = async url => ({
+      status: 503,
+      url,
+      text: async () => '<!-- To discuss automated access to Amazon data please contact api-services-support@amazon.com. --><html><title>Sorry! Something went wrong!</title></html>',
+    });
+    await assert.rejects(() => globalThis.BareData.fetchAndParse('search', { q: 'lamp', page: 1, sort: '' }), err => err.code === 'verify');
   } finally {
     globalThis.fetch = prevFetch;
     globalThis.DOMParser = prevDOMParser;

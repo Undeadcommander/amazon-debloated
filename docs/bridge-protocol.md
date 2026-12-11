@@ -33,7 +33,7 @@ Content script → page (exactly one response per request `id`):
 
 | type | payload | data |
 |---|---|---|
-| `ping` | `{}` | `{ ready: true, version: '2.1.1' }` |
+| `ping` | `{}` | `{ ready: true, version: '2.1.2' }` |
 | `suggest` | `{ q }` (1–200 chars) | `{ q, suggestions: string[] }` (≤ 10) |
 | `search` | `{ q, page = 1, sort = '', priority? }` | `SearchResult` |
 | `product` | `{ asin, priority? }` | `Product` |
@@ -111,10 +111,10 @@ the price at checkout." Everything is cleared by **Clear cached Amazon data** on
 | code | meaning | app behavior |
 |---|---|---|
 | `no-bridge` | (app-side) extension absent / timed out | Tier 0: link out to Amazon |
-| `verify` | Amazon asked this browser to verify (bot check / CAPTCHA) | "Open Amazon once, then try again" — link to `https://www.amazon.com/`. **Never** try to solve it. |
+| `verify` | Amazon asked this browser to verify (bot check / CAPTCHA), or answered with its automated-traffic 503 because the browser has no Amazon session yet (fresh profile: Amazon shows a "Continue shopping" page) | "Open Amazon once, then try again" — link to `https://www.amazon.com/`. **Never** try to solve it. |
 | `signin` | Amazon redirected to sign-in | "Sign in on Amazon, then try again" |
 | `permission` | the browser has not granted (or the user revoked) Bare Bridge's amazon.com host access — mainly Firefox | "Allow Bare Bridge on amazon.com from the extensions menu, then try again" |
-| `busy` | rate limiter / circuit breaker open, or a `priority: 'low'` request that could not be answered from cache | show cached data if any; "Amazon is busy, try again in a minute" (silent for prefetches) |
+| `busy` | rate limiter / circuit breaker open, or a `priority: 'low'` request that could not be answered from cache | show cached data if any; "Amazon didn't answer. Open Amazon once, then try again in a minute" with an Open Amazon link (older extensions report a no-session 503 as `busy`); silent for prefetches |
 | `not-found` | 404 / no such product | "This product is no longer on Amazon" |
 | `unavailable` | network failure, 5xx, or parse failure | "Couldn't reach Amazon" + Open on Amazon link |
 | `bad-request` | payload failed validation | programming error |

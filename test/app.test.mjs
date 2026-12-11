@@ -513,12 +513,14 @@ test('Amazon verification and other bridge errors get calm recovery UI', async t
   app.click('[data-action="retry"]');
   await app.until(() => app.cards().length === 1, 'retry results');
   assert.equal(app.q('.status'), null);
-  for (const [code, pattern] of [['signin', /sign in/i], ['busy', /busy.*minute/i], ['unavailable', /Couldn.t reach Amazon/]]) {
+  for (const [code, pattern] of [['signin', /sign in/i], ['busy', /didn.t answer\. Open Amazon once \(choose Continue shopping if asked\), then try again in a minute/], ['unavailable', /Couldn.t reach Amazon/]]) {
     mode = code;
     await app.navigate(`/search?q=${code}`);
     await app.until(() => app.q('.status.error'), code);
     assert.match(app.q('.status.error').textContent, pattern);
     assert.ok(app.q('.status.error a[href^="https://www.amazon.com/s?k="]'));
+    // Older extensions report a no-session 503 as busy, so busy offers Open Amazon too.
+    assert.equal(Boolean(app.q('.status.error a.button[href="https://www.amazon.com/"]')), code !== 'unavailable');
   }
   await app.navigate('/product/B000000009');
   await app.until(() => app.q('.status.error'), 'not-found');
