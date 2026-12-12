@@ -99,21 +99,34 @@ async function limit(task) {
 
 // Persisted in session storage so an idle MV3 worker restart can't erase an active backoff.
 const BREAKER_KEY = 'bare-breaker';
-const breaker = { until: 0, code: null, strikes: 0, failures: 0 };
+const breaker = { until: 0, code: null, strikes: 0, failures: 0, tried: 0 };
+// "Open Amazon once, then try again" must work: during a 'verify' backoff a person's own request (normal
+// priority) may try once if this long has passed since the last attempt. Prefetches still wait it out.
+const VERIFY_RETRY_GAP = 5_000;
 const breakerLoaded = SESSION.get(BREAKER_KEY).then(stored => {
   const saved = stored?.[BREAKER_KEY];
-  if (saved && Number.isFinite(saved.until) && Number.isInteger(saved.strikes)) Object.assign(breaker, saved, { failures: 0 });
+  if (saved && Number.isFinite(saved.until) && Number.isInteger(saved.strikes)) {
+    Object.assign(breaker, saved, { failures: 0, tried: Number.isFinite(saved.tried) ? saved.tried : 0 });
+  }
 }, () => {});
-const saveBreaker = () => SESSION.set({ [BREAKER_KEY]: { until: breaker.until, code: breaker.code, strikes: breaker.strikes } }).catch(() => {});
-async function checkBreaker() {
+const saveBreaker = () => SESSION.set({ [BREAKER_KEY]: { until: breaker.until, code: breaker.code, strikes: breaker.strikes, tried: breaker.tried } }).catch(() => {});
+// Resolves true when this request is the one allowed retry through a 'verify' backoff.
+async function checkBreaker(priority = 'low') {
   await breakerLoaded;
-  if (Date.now() < breaker.until) throw new BridgeError(breaker.code);
+  const now = Date.now();
+  if (now >= breaker.until) return false;
+  if (breaker.code === 'verify' && priority === 'normal' && now - breaker.tried >= VERIFY_RETRY_GAP) {
+    breaker.tried = now;
+    saveBreaker();
+    return true;
+  }
+  throw new BridgeError(breaker.code);
 }
 function recordResult(code) {
   if (!code) {
     // Any success means Amazon is answering normally again, even if a parallel request just failed.
     const changed = breaker.until || breaker.strikes;
-    Object.assign(breaker, { until: 0, code: null, strikes: 0, failures: 0 });
+    Object.assign(breaker, { until: 0, code: null, strikes: 0, failures: 0, tried: 0 });
     if (changed) saveBreaker();
     return;
   }
@@ -124,6 +137,7 @@ function recordResult(code) {
   breaker.until = Date.now() + Math.min(600_000, base * 2 ** breaker.strikes++);
   breaker.code = code;
   breaker.failures = 0;
+  breaker.tried = Date.now();
   saveBreaker();
 }
 
@@ -194,7 +208,7 @@ async function amazonPage(kind, params, priority = 'normal') {
   }
   const job = (async () => {
     await requireAmazonAccess();
-    await checkBreaker();
+    const retry = await checkBreaker(priority);
     if (priority === 'low') {
       // Prefetches never queue, never take the last burst token, and fail fast without tripping the breaker.
       const bucket = refill('page');
@@ -204,7 +218,7 @@ async function amazonPage(kind, params, priority = 'normal') {
       await acquire('page');
     }
     return limit(async () => {
-      await checkBreaker();
+      if (!retry) await checkBreaker();
       try {
         const data = await parsePage(kind, params);
         recordResult(null);

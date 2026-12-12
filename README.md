@@ -47,7 +47,9 @@ On the Windows machine used to build this project, run `./start.ps1` in PowerShe
 
 ## Using Bare Bridge
 
-Until the store listings are live, install it manually:
+**Firefox (desktop):** install [Bare Bridge from Firefox Add-ons](https://addons.mozilla.org/firefox/addon/bare-bridge/) and allow it on amazon.com when asked. Bare's **Set up** dialog links there on Firefox, and an open Bare tab connects as soon as the add-on is installed.
+
+**Chrome, Edge, Brave:** until those store listings are live, install it manually:
 
 1. In Bare, choose **Set up** and download `bare-cart-helper.zip`. Extract it.
 2. Open `chrome://extensions` or `edge://extensions`, turn on **Developer mode**, choose **Load unpacked**, and select the extracted folder.
@@ -87,7 +89,7 @@ Tests cover the parsers (against trimmed snapshots of live Amazon pages), the ex
 | `public/core.js` | Validation, state normalization, and cart logic |
 | `public/styles.css`, `public/theme.js` | Responsive UI and System/Light/Dark/Sand/Ocean themes |
 | `public/_headers` | Edge security headers (Cloudflare Pages) |
-| `extension/` | Bare Bridge (MV3: Chrome, Edge, Brave; Firefox-ready manifest) |
+| `extension/` | Bare Bridge (MV3: Chrome, Edge, Brave; Firefox via [Firefox Add-ons](https://addons.mozilla.org/firefox/addon/bare-bridge/)) |
 | `scripts/package-extension.mjs` | Reproducible extension ZIP and dev build |
 | `server.mjs` | Zero-dependency static server with gzip, ETags, and the `_headers` rules |
 | `docs/bridge-protocol.md` | App ⇄ extension contract |

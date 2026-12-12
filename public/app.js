@@ -16,7 +16,7 @@ const external = (href, label, cls = 'button secondary') => `<a class="${cls}" h
 const ERRORS = {
   verify: 'Amazon wants to confirm this browser. Open Amazon once, then come back and try again.',
   signin: 'Amazon is asking you to sign in. Sign in on Amazon, then come back and try again.',
-  busy: 'Amazon is busy. Try again in a minute.',
+  busy: 'Amazon didn’t answer. Open Amazon once (choose Continue shopping if asked), then try again in a minute.',
   'not-found': 'This product is no longer on Amazon.',
   unavailable: 'Couldn’t reach Amazon. Check your connection and try again.',
   permission: 'Bare Bridge needs access to amazon.com. Open your browser’s extensions menu, allow Bare Bridge on Amazon, then try again.',
@@ -137,7 +137,7 @@ function empty(title, text, actions = '', symbol = 'search') {
 }
 
 function errorBlock(code, openUrl, retry = true) {
-  const extra = code === 'verify' || code === 'signin' ? external(AMAZON_HOME, 'Open Amazon', 'button') : '';
+  const extra = ['verify', 'signin', 'busy'].includes(code) ? external(AMAZON_HOME, 'Open Amazon', 'button') : '';
   return `<div class="status error" role="alert"><p>${esc(errorText(code))}</p><div class="status-actions">${extra}${retry && code !== 'not-found' ? '<button class="button secondary" data-action="retry">Try again</button>' : ''}${external(openUrl, 'Open on Amazon', 'text-button')}</div></div>`;
 }
 
@@ -505,16 +505,10 @@ async function transferToAmazon() {
   }
 }
 
-function showSetup() {
-  openDialog('Set up Bare Bridge', `<p>Bare Bridge is a small extension that lets Bare search Amazon live and send your cart to Amazon, using your own browser. No account, no API key, no affiliate tags.</p>
-    <ol class="transfer-steps">
-      <li><a href="./bare-cart-helper.zip" download>Download Bare Bridge</a> and extract the ZIP.</li>
-      <li>On desktop Chrome or Edge, open <code>chrome://extensions</code> or <code>edge://extensions</code>, turn on <strong>Developer mode</strong>, then select <strong>Load unpacked</strong>.</li>
-      <li>Choose the extracted folder containing <code>manifest.json</code>, then reload Bare.</li>
-    </ol>
-    <p>Store listings for Chrome, Edge and Firefox are coming soon. Until then, you can use <strong>View on Amazon</strong> beside each item.</p>
-    <div class="form-actions"><button class="button" data-action="close-dialog">Done</button></div>`);
-}
+// ---- Help dialogs live in guide.js, loaded on first use ----
+const LOAD_FAILED = 'Couldn’t load this part of Bare. Check your connection and try again.';
+const guide = name => import('./guide.js').then(m => openDialog(...m[name](icon, navigator.userAgent)), () => toast(LOAD_FAILED));
+const showSetup = () => guide('setup');
 
 // ---- Your data, backups and cart links live in data.js, loaded on first use (actions named "data:…") ----
 let dataTools, dataLoad;
@@ -523,7 +517,7 @@ function withData(run) {
   dataLoad ??= import('./data.js').then(m => dataTools = m.createDataTools({
     get state() { return state; }, set state(next) { state = next; storageProblem = false; updateNav(); changed(); }, get storageProblem() { return storageProblem; },
     render, toast, openDialog, dialog, main, route, clearCache, productById, esc, thumb, priceHtml, artClass, empty,
-  }), () => { dataLoad = null; toast('Couldn’t load this part of Bare. Check your connection and try again.'); });
+  }), () => { dataLoad = null; toast(LOAD_FAILED); });
   return dataLoad.then(tools => tools && run(tools));
 }
 
@@ -693,7 +687,7 @@ document.addEventListener('click', event => {
   if (action === 'transfer-amazon') {
     if (bridgeState === 'no') showSetup(); else void transferToAmazon();
   }
-  if (action === 'about') openDialog('Shopping, with some space.', `<p>Bare is a small, independent client for Amazon US. No account, no API key, no ads, no affiliate tags.</p><div class="about-step"><h3>01 / Find something worth keeping</h3><p>With the free Bare Bridge extension, Bare searches Amazon live from your own browser and shows quiet, ad-free results. Without it, search on Amazon and add the product link here.</p></div><div class="about-step"><h3>02 / Make it yours</h3><p>Save products, organize them into lists, and add a note. Everything stays in this browser; clearing site data removes your saved items.</p></div><div class="about-step"><h3>03 / Finish on Amazon</h3><p>Bare Bridge sends your items and quantities to your Amazon cart. You can also open each listing and add it yourself. Review your Amazon cart before paying.</p></div><div class="form-actions"><button class="button" data-action="close-dialog">Got it</button></div>`);
+  if (action === 'about') void guide('about');
 });
 
 document.addEventListener('input', event => {
@@ -804,10 +798,19 @@ window.addEventListener('storage', event => {
 render();
 try { if (JSON.parse(localStorage.getItem('bare-sync-v1'))?.active || localStorage.getItem('bare-account-v1')) void withData(d => d.startSync()); } catch { /* sync stays off */ }
 if (storageProblem) toast('Saved data could not be read. Changes may only last for this session.');
-bridge.available().then(ok => {
+function applyBridge(ok) {
   bridgeState = ok ? 'yes' : 'no';
   const { path } = route();
   if (path === '/') { const input = $('#search'); if (input) { input.placeholder = ok ? 'Search Amazon…' : 'Search your products…'; } if (ok) { filters.query = ''; if (input) input.value = ''; } renderResults(); }
   else if (path === '/cart') updateTransferButton();
   else if (path === '/search' && (!ok || !searchParams(route().params).q)) render();
+}
+bridge.available().then(applyBridge);
+// Firefox injects a newly installed bridge into open tabs: connect without a reload.
+rawBridge.onAnnounce(() => {
+  if (bridgeState !== 'no') return;
+  if (dialog.querySelector('#bridge-setup')) dialog.close();
+  const { path } = route();
+  if (path === '/' || path === '/cart') applyBridge(true); else { bridgeState = 'yes'; render(); }
+  toast('Bare Bridge is connected.');
 });

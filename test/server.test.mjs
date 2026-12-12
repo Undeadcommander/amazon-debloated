@@ -40,5 +40,5 @@ test('server serves the app, compression, conditional requests, and safe paths',
       res.on('end', () => resolve(size));
     }).end();
   });
-  assert.ok(compressed < 16500, `App script is ${compressed} bytes gzipped`); // features too big for this budget load lazily (data.js)
+  assert.ok(compressed < 16500, `App script is ${compressed} bytes gzipped`); // features too big for this budget load lazily (data.js, guide.js)
 });
