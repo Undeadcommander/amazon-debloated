@@ -68,6 +68,99 @@ export function normalizeState(input) {
   return { products, lists: lists.length ? lists : emptyState().lists, cart };
 }
 
+// ---- Backups and merging (no account, no server) ----
+export const BACKUP_FORMAT = 'bare-backup';
+export const MAX_BACKUP_BYTES = 1048576;
+export const MAX_LISTS = 100;
+const MAX_LIST_ITEMS = 1000;
+
+export function makeBackup(state, now = new Date()) {
+  return { format: BACKUP_FORMAT, version: 1, exportedAt: now.toISOString(), data: normalizeState(state) };
+}
+
+/** Parses a backup file's text. Throws an Error with a message fit for the user. */
+export function readBackup(text) {
+  let raw;
+  try { raw = JSON.parse(text); } catch { raw = null; }
+  if (!raw || typeof raw !== 'object' || raw.format !== BACKUP_FORMAT || !raw.data || typeof raw.data !== 'object') throw new Error('This file is not a Bare backup.');
+  if (raw.version !== 1) throw new Error('This backup was made by a newer version of Bare. Reload Bare and try again.');
+  return normalizeState(raw.data);
+}
+
+/**
+ * Adds everything in `incoming` that `local` lacks. Local products keep their own details, lists are matched by id and
+ * then by name, and a cart item present on both sides keeps the larger quantity. Nothing is silently truncated: whatever
+ * would break a limit is left out and counted in `skipped`. Products that a cart or list entry needs are added before
+ * the rest, and an entry is only added together with its product, so nothing ever points at a missing product.
+ */
+export function mergeStates(local, incoming) {
+  const a = normalizeState(local), b = normalizeState(incoming);
+  const next = { products: a.products.map(p => ({ ...p })), lists: a.lists.map(l => ({ ...l, items: [...l.items] })), cart: a.cart.map(c => ({ ...c })) };
+  const added = { products: 0, lists: 0, cart: 0 };
+  let raised = 0; // cart items whose quantity went up
+  const skipped = { products: 0, lists: 0, cart: 0, items: 0 };
+  const has = id => next.products.some(p => p.id === id);
+  const take = id => {
+    if (has(id)) return true;
+    const p = b.products.find(x => x.id === id);
+    if (!p || next.products.length >= MAX_PRODUCTS) return false;
+    next.products.push({ ...p }); added.products++;
+    return true;
+  };
+  for (const c of b.cart) {
+    const mine = next.cart.find(x => x.id === c.id);
+    if (mine) { if (c.quantity > mine.quantity) { mine.quantity = c.quantity; raised++; } }
+    else if (next.cart.length >= MAX_ITEMS || !take(c.id)) skipped.cart++;
+    else { next.cart.push({ ...c }); added.cart++; }
+  }
+  for (const l of b.lists) {
+    let target = next.lists.find(x => x.id === l.id) || next.lists.find(x => x.name.toLowerCase() === l.name.toLowerCase());
+    if (!target) {
+      if (next.lists.length >= MAX_LISTS) { skipped.lists++; continue; }
+      target = { id: l.id, name: l.name, items: [] };
+      next.lists.push(target); added.lists++;
+    }
+    for (const id of l.items) {
+      if (target.items.includes(id)) continue;
+      if (target.items.length >= MAX_LIST_ITEMS || !take(id)) skipped.items++;
+      else target.items.push(id);
+    }
+  }
+  for (const p of b.products) if (!take(p.id)) skipped.products++;
+  return { state: normalizeState(next), added, raised, skipped };
+}
+
+// ---- Cart links: a cart carried in the URL fragment, which browsers never send to a server ----
+const CART_LINK_VERSION = 'v1.';
+const MAX_CART_LINK = 48000; // 50 products with 180-character titles of 3-byte characters still fit
+const toBase64Url = text => { let bin = ''; for (const byte of new TextEncoder().encode(text)) bin += String.fromCharCode(byte); return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); };
+const fromBase64Url = text => new TextDecoder().decode(Uint8Array.from(atob(text.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0)));
+
+export function encodeCart(cart, products) {
+  const rows = [];
+  for (const { id, quantity } of cart.slice(0, MAX_ITEMS)) {
+    const p = products.find(x => x.id === id);
+    if (p) rows.push([p.id, quantity, p.title, p.price, p.image]);
+  }
+  return CART_LINK_VERSION + toBase64Url(JSON.stringify(rows));
+}
+
+/** → [{ product (a snapshot), quantity }] or null when the link is missing, damaged, or empty. */
+export function decodeCart(payload) {
+  if (typeof payload !== 'string' || !payload.startsWith(CART_LINK_VERSION) || payload.length > MAX_CART_LINK) return null;
+  let rows;
+  try { rows = JSON.parse(fromBase64Url(payload.slice(CART_LINK_VERSION.length))); } catch { return null; }
+  if (!Array.isArray(rows)) return null;
+  const items = [];
+  for (const row of rows) {
+    if (items.length >= MAX_ITEMS) break;
+    if (!Array.isArray(row) || !isAsin(row[0]) || items.some(i => i.product.id === row[0])) continue;
+    const [id, quantity, title, price, image] = row;
+    items.push({ product: snapshot({ id, title, price, image }), quantity: Math.min(MAX_QUANTITY, Math.max(1, Math.trunc(Number(quantity)) || 1)) });
+  }
+  return items.length ? items : null;
+}
+
 export function filterProducts(products, { query = '' } = {}) {
   const terms = query.toLowerCase().trim().split(/\s+/).filter(Boolean);
   return products.filter(p => terms.every(term => `${p.title} ${p.brand || ''} ${p.id} ${p.note || ''}`.toLowerCase().includes(term)));

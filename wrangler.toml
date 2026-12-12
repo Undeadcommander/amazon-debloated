@@ -1,0 +1,46 @@
+# Cloudflare Pages config for bare-shop: the static app in public/ plus the optional sync API (functions/).
+# Secrets (GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, SESSION_PEPPER) are set with `wrangler pages secret put`, never here;
+# for local `npm run dev:sync` they go in a gitignored .dev.vars file.
+# Sync answers only on PUBLIC_ORIGIN, so other preview URLs show the app with sync switched off.
+name = "bare-shop"
+pages_build_output_dir = "public"
+compatibility_date = "2026-11-01"
+
+# Local development (`wrangler pages dev`): the preview database, migrated locally.
+[[d1_databases]]
+binding = "DB"
+database_name = "bare-sync-preview"
+database_id = "9c8b446f-55bd-49f3-af5b-ebb1576a7693"
+migrations_dir = "migrations"
+
+[vars]
+PUBLIC_ORIGIN = "http://localhost:8788"
+
+# Preview deployments: sync works on the sync-staging branch alias only.
+[[env.preview.d1_databases]]
+binding = "DB"
+database_name = "bare-sync-preview"
+database_id = "9c8b446f-55bd-49f3-af5b-ebb1576a7693"
+migrations_dir = "migrations"
+
+# Rate limits: the bare-rate-limit Worker (workers/rate-limit), deployed separately. Local dev runs without them.
+[[env.preview.services]]
+binding = "RATE_LIMITER"
+service = "bare-rate-limit"
+
+[env.preview.vars]
+PUBLIC_ORIGIN = "https://sync-staging.bare-shop.pages.dev"
+
+# Production (main).
+[[env.production.d1_databases]]
+binding = "DB"
+database_name = "bare-sync"
+database_id = "2126a0bc-ce48-482e-ad03-771269ca6e41"
+migrations_dir = "migrations"
+
+[[env.production.services]]
+binding = "RATE_LIMITER"
+service = "bare-rate-limit"
+
+[env.production.vars]
+PUBLIC_ORIGIN = "https://bare-shop.pages.dev"

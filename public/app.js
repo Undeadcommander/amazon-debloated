@@ -78,7 +78,10 @@ function toast(message) {
   toastTimer = setTimeout(() => $('#toast').classList.remove('visible'), 3600);
 }
 
+const changed = () => dispatchEvent(new Event('bare-change')); // sync.js listens, when sync is on
+
 function persist() {
+  changed();
   try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); storageProblem = false; }
   catch { storageProblem = true; toast('Device storage is unavailable. Changes will last only for this session.'); }
   updateNav();
@@ -471,6 +474,7 @@ function renderCart() {
       <p id="amazon-transfer-note">${transferNote()}</p>
       <button class="button accent" data-action="transfer-amazon" aria-describedby="amazon-transfer-note" ${openingAmazon ? 'disabled' : ''}>${transferLabel()}</button>
       <a class="button secondary" href="${CART_URL}" target="_blank" rel="noopener noreferrer">Open Amazon cart ${icon('external')}</a>
+      <button class="button secondary" data-action="data:share-cart">Send to another device</button>
     </aside></div>`;
 }
 
@@ -501,21 +505,20 @@ async function transferToAmazon() {
   }
 }
 
-const AMO = 'https://addons.mozilla.org/firefox/addon/bare-bridge/'; // desktop only, like the listing
-function showSetup() {
-  const ua = navigator.userAgent, fx = /Firefox\//.test(ua) && !/Android|Mobile/.test(ua);
-  const amo = (text, cls = '') => `<a class="${cls}" href="${AMO}" target="_blank" rel="noopener noreferrer">${text}</a>`;
-  openDialog('Set up Bare Bridge', `<p id="bridge-setup">Bare Bridge is a small extension that lets Bare search Amazon live and send your cart to Amazon, using your own browser. No account, no API key, no affiliate tags.</p>${fx ? `
-    <ol class="transfer-steps"><li>${amo('Open Bare Bridge on Firefox Add-ons')} and select <strong>Add to Firefox</strong>.</li><li>Allow access to <code>amazon.com</code> if Firefox asks.</li><li>Come back here. Bare connects on its own (or reload).</li></ol>
-    <div class="form-actions"><button class="button secondary" data-action="close-dialog">Not now</button>${amo(`Add to Firefox ${icon('external')}`, 'button accent')}</div>` : `
-    <p>On Firefox? ${amo('Get Bare Bridge from Firefox Add-ons')}.</p>
-    <ol class="transfer-steps">
-      <li><a href="./bare-cart-helper.zip" download>Download Bare Bridge</a> and extract the ZIP.</li>
-      <li>On desktop Chrome or Edge, open <code>chrome://extensions</code> or <code>edge://extensions</code>, turn on <strong>Developer mode</strong>, then select <strong>Load unpacked</strong>.</li>
-      <li>Choose the extracted folder containing <code>manifest.json</code>, then reload Bare.</li>
-    </ol>
-    <p>Store listings for Chrome and Edge are coming soon. Until then, you can use <strong>View on Amazon</strong> beside each item.</p>
-    <div class="form-actions"><button class="button" data-action="close-dialog">Done</button></div>`}`);
+// ---- Help dialogs live in guide.js, loaded on first use ----
+const LOAD_FAILED = 'Couldn’t load this part of Bare. Check your connection and try again.';
+const guide = name => import('./guide.js').then(m => openDialog(...m[name](icon, navigator.userAgent)), () => toast(LOAD_FAILED));
+const showSetup = () => guide('setup');
+
+// ---- Your data, backups and cart links live in data.js, loaded on first use (actions named "data:…") ----
+let dataTools, dataLoad;
+function withData(run) {
+  if (dataTools) return run(dataTools); // synchronous once loaded, so clicks keep their user activation
+  dataLoad ??= import('./data.js').then(m => dataTools = m.createDataTools({
+    get state() { return state; }, set state(next) { state = next; storageProblem = false; updateNav(); changed(); }, get storageProblem() { return storageProblem; },
+    render, toast, openDialog, dialog, main, route, clearCache, productById, esc, thumb, priceHtml, artClass, empty,
+  }), () => { dataLoad = null; toast(LOAD_FAILED); });
+  return dataLoad.then(tools => tools && run(tools));
 }
 
 // ---- Diagnostics (#/diagnostics): local only, and free of queries and ASINs ----
@@ -551,6 +554,7 @@ function render({ focus = false } = {}) {
   else if (list) renderList(list);
   else if (path === '/cart') renderCart();
   else if (path === '/diagnostics') void renderDiagnostics(id);
+  else if (path === '/settings' || path === '/import') void withData(d => { if (id === renderId) d.render(path); });
   else if (asin) renderProduct(asin, id);
   else main.innerHTML = `<div class="page-head"><h1>Nothing here.</h1></div>${empty('This page has moved on.', 'The product or list may have been removed from this device.', '<a class="button" href="#/">Back to browsing</a>')}`;
   updateNav();
@@ -609,6 +613,7 @@ document.addEventListener('click', event => {
     if (image && big) { big.src = imageUrl(image, 'detail'); main.querySelectorAll('.thumb-btn').forEach(b => b.setAttribute('aria-pressed', String(b === button))); }
   }
   if (action === 'edit-product') importDialog(productById(id));
+  if (action.startsWith('data:')) void withData(d => d.act(action));
   if (action === 'clear-cache') void clearCache().then(() => { if (route().path === '/diagnostics') render(); toast('Cached Amazon data cleared.'); });
   if (action === 'delete-all') {
     const n = state.products.length;
@@ -621,6 +626,7 @@ document.addEventListener('click', event => {
     catch { $('#delete-all-error').textContent = 'Could not save the deletion. Your items are still here. Allow device storage and try again.'; return; }
     state = cleared;
     storageProblem = false;
+    changed();
     void clearCache();
     filters = { query: '' };
     dialog.close();
@@ -681,7 +687,7 @@ document.addEventListener('click', event => {
   if (action === 'transfer-amazon') {
     if (bridgeState === 'no') showSetup(); else void transferToAmazon();
   }
-  if (action === 'about') openDialog('Shopping, with some space.', `<p>Bare is a small, independent client for Amazon US. No account, no API key, no ads, no affiliate tags.</p><div class="about-step"><h3>01 / Find something worth keeping</h3><p>With the free Bare Bridge extension, Bare searches Amazon live from your own browser and shows quiet, ad-free results. Without it, search on Amazon and add the product link here.</p></div><div class="about-step"><h3>02 / Make it yours</h3><p>Save products, organize them into lists, and add a note. Everything stays in this browser; clearing site data removes your saved items.</p></div><div class="about-step"><h3>03 / Finish on Amazon</h3><p>Bare Bridge sends your items and quantities to your Amazon cart. You can also open each listing and add it yourself. Review your Amazon cart before paying.</p></div><div class="form-actions"><button class="button" data-action="close-dialog">Got it</button></div>`);
+  if (action === 'about') void guide('about');
 });
 
 document.addEventListener('input', event => {
@@ -752,6 +758,8 @@ document.addEventListener('submit', async event => {
   }
 });
 
+document.addEventListener('change', event => { if (event.target.id === 'restore-file') void withData(d => d.chooseBackup(event.target)); });
+
 dialog.addEventListener('click', event => {
   if (event.target !== dialog) return;
   const rect = dialog.getBoundingClientRect();
@@ -783,11 +791,12 @@ window.addEventListener('storage', event => {
   if (JSON.stringify(next) === JSON.stringify(state)) return;
   state = next;
   render();
-  if (dialog.open && !dialog.querySelector('#import-form, #list-form')) dialog.close();
+  if (dialog.open && !dialog.querySelector('form, #restore-error, [data-action^="data:sync-"]')) dialog.close();
   toast('Updated from another tab.');
 });
 
 render();
+try { if (JSON.parse(localStorage.getItem('bare-sync-v1'))?.active || localStorage.getItem('bare-account-v1')) void withData(d => d.startSync()); } catch { /* sync stays off */ }
 if (storageProblem) toast('Saved data could not be read. Changes may only last for this session.');
 function applyBridge(ok) {
   bridgeState = ok ? 'yes' : 'no';

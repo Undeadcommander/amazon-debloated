@@ -21,7 +21,7 @@ const publicDir = fileURLToPath(new URL('./public/', import.meta.url));
 async function publicFiles(dir = publicDir) {
   const found = [];
   for (const entry of await readdir(dir, { withFileTypes: true })) {
-    if (entry.name.startsWith('.')) continue;
+    if (entry.name.startsWith('.') || entry.name.startsWith('_')) continue; // _headers, _routes.json: Pages config, not content
     const path = join(dir, entry.name);
     if (entry.isDirectory()) found.push(...await publicFiles(path));
     else if (Object.hasOwn(types, extname(entry.name))) found.push(path);

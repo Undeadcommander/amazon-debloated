@@ -122,3 +122,74 @@ test('the cache evicts the least recently used entry and reports freshness', () 
   assert.deepEqual(cache.get('a'), { value: 1, fresh: false });
   assert.equal(cache.size, 2);
 });
+
+// ---- Backups, merging and cart links ----
+const p = (n, extra = {}) => ({ id: `B00000000${n}`, title: `Item ${n}`, brand: null, price: n, image: null, note: '', ...extra });
+test('a backup round-trips through JSON and rejects anything that is not one', () => {
+  const state = { products: [p(1)], lists: [{ id: 'saved', name: 'Saved for later', items: ['B000000001'] }], cart: [{ id: 'B000000001', quantity: 2 }] };
+  const backup = core.makeBackup(state, new Date('2026-12-09T12:00:00Z'));
+  assert.equal(backup.format, 'bare-backup');
+  assert.equal(backup.exportedAt, '2026-12-09T12:00:00.000Z');
+  assert.deepEqual(core.readBackup(JSON.stringify(backup)), normalizeState(state));
+  for (const text of ['', 'not json', '[]', '{"format":"other","version":1,"data":{}}', '{"format":"bare-backup","version":1}', '{"format":"bare-backup","version":1,"data":"x"}']) {
+    assert.throws(() => core.readBackup(text), /not a Bare backup/, text);
+  }
+  assert.throws(() => core.readBackup('{"format":"bare-backup","version":2,"data":{}}'), /newer version/);
+});
+
+test('merging keeps local details, adds what is new, matches lists by name and keeps the larger cart quantity', () => {
+  const local = { products: [p(1, { title: 'Mine', note: 'keep' })], lists: [{ id: 'saved', name: 'Saved for later', items: ['B000000001'] }, { id: 'desk', name: 'Desk', items: [] }], cart: [{ id: 'B000000001', quantity: 3 }] };
+  const incoming = { products: [p(1, { title: 'Theirs' }), p(2), p(3)], lists: [{ id: 'saved', name: 'Saved for later', items: ['B000000002'] }, { id: 'other-id', name: 'desk', items: ['B000000003'] }, { id: 'gifts', name: 'Gifts', items: ['B000000002'] }], cart: [{ id: 'B000000001', quantity: 1 }, { id: 'B000000002', quantity: 4 }] };
+  const { state, added, skipped } = core.mergeStates(local, incoming);
+  assert.equal(state.products.find(x => x.id === 'B000000001').title, 'Mine');
+  assert.equal(state.products.find(x => x.id === 'B000000001').note, 'keep');
+  assert.deepEqual(state.products.map(x => x.id), ['B000000001', 'B000000002', 'B000000003']);
+  assert.deepEqual(state.lists.map(l => [l.id, l.items]), [['saved', ['B000000001', 'B000000002']], ['desk', ['B000000003']], ['gifts', ['B000000002']]]);
+  assert.deepEqual(state.cart, [{ id: 'B000000001', quantity: 3 }, { id: 'B000000002', quantity: 4 }]);
+  assert.deepEqual(added, { products: 2, lists: 1, cart: 1 });
+  assert.equal(core.mergeStates(local, { cart: [{ id: 'B000000001', quantity: 7 }], products: [p(1)] }).raised, 1);
+  assert.deepEqual(skipped, { products: 0, lists: 0, cart: 0, items: 0 });
+  assert.deepEqual(core.mergeStates(state, incoming).added, { products: 0, lists: 0, cart: 0 }, 'merging twice adds nothing');
+});
+
+test('merging never truncates silently and never leaves an entry without its product', () => {
+  const full = Array.from({ length: core.MAX_ITEMS }, (_, i) => ({ id: `C${String(i).padStart(9, '0')}`, title: `Full ${i}` }));
+  const local = { products: full, cart: full.map(x => ({ id: x.id, quantity: 1 })) };
+  const merged = core.mergeStates(local, { products: [p(1)], cart: [{ id: 'B000000001', quantity: 1 }] });
+  assert.equal(merged.state.cart.length, core.MAX_ITEMS);
+  assert.equal(merged.skipped.cart, 1);
+  assert.ok(merged.state.products.some(x => x.id === 'B000000001'), 'the product is still saved even though the cart was full');
+  const many = Array.from({ length: core.MAX_PRODUCTS }, (_, i) => ({ id: `D${String(i).padStart(9, '0')}`, title: `Many ${i}` }));
+  const capped = core.mergeStates({ products: many }, { products: [p(1), p(2)], lists: [{ id: 'saved', name: 'Saved for later', items: ['B000000002'] }], cart: [{ id: 'B000000001', quantity: 1 }] });
+  assert.equal(capped.state.products.length, core.MAX_PRODUCTS);
+  assert.deepEqual(capped.state.cart, []);
+  assert.deepEqual(capped.state.lists[0].items, []);
+  assert.deepEqual(capped.skipped, { products: 2, lists: 0, cart: 1, items: 1 });
+  const lists = Array.from({ length: core.MAX_LISTS }, (_, i) => ({ id: `l${i}`, name: `List ${i}`, items: [] }));
+  assert.equal(core.mergeStates({ lists }, { lists: [{ id: 'new', name: 'New', items: [] }] }).skipped.lists, 1);
+});
+
+test('a cart link round-trips products and quantities, including non-Latin titles', () => {
+  const products = [p(1, { title: 'Lámpara ✨ 台灯', price: 12.5, image: '71k0d1eTetL' }), p(2)];
+  const payload = core.encodeCart([{ id: 'B000000001', quantity: 2 }, { id: 'B000000002', quantity: 1 }, { id: 'B000000009', quantity: 1 }], products);
+  assert.match(payload, /^v1\.[A-Za-z0-9_-]+$/, 'URL-safe without encoding');
+  assert.deepEqual(core.decodeCart(payload), [
+    { product: { id: 'B000000001', title: 'Lámpara ✨ 台灯', brand: null, price: 12.5, image: '71k0d1eTetL', note: '' }, quantity: 2 },
+    { product: { id: 'B000000002', title: 'Item 2', brand: null, price: 2, image: null, note: '' }, quantity: 1 },
+  ]);
+});
+
+test('a damaged or hostile cart link is rejected or cleaned', () => {
+  const encode = rows => 'v1.' + Buffer.from(JSON.stringify(rows)).toString('base64url');
+  for (const bad of [null, '', 'v1.', 'v2.' + encode([['B000000001', 1]]).slice(3), 'v1.!!!', encode({}), encode([]), encode([['nope', 1]]), 'v1.' + 'A'.repeat(30000)]) assert.equal(core.decodeCart(bad), null, String(bad).slice(0, 20));
+  const items = core.decodeCart(encode([['B000000001', 500, '<img src=x onerror=alert(1)>', -5, 'https://evil.test/x.jpg'], ['B000000001', 1], ['B000000002', 'abc', 42], ...Array.from({ length: 60 }, (_, i) => [`E${String(i).padStart(9, '0')}`, 1])]));
+  assert.equal(items.length, core.MAX_ITEMS);
+  assert.deepEqual(items[0], { product: { id: 'B000000001', title: '<img src=x onerror=alert(1)>', brand: null, price: null, image: null, note: '' }, quantity: core.MAX_QUANTITY });
+  assert.deepEqual(items[1], { product: { id: 'B000000002', title: 'Amazon product B000000002', brand: null, price: null, image: null, note: '' }, quantity: 1 });
+});
+
+test('the largest possible cart still makes a link that opens', () => {
+  const products = Array.from({ length: core.MAX_ITEMS }, (_, i) => ({ id: `F${String(i).padStart(9, '0')}`, title: '台'.repeat(180), price: 999999.99, image: '71k0d1eTetL' }));
+  const payload = core.encodeCart(products.map(x => ({ id: x.id, quantity: 99 })), products);
+  assert.equal(core.decodeCart(payload)?.length, core.MAX_ITEMS, `payload is ${payload.length} characters`);
+});
