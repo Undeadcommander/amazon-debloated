@@ -111,7 +111,56 @@
     };
   }
 
-  function parseSearch(doc, { q = '', page = 1, sort = '' } = {}) {
+  // ---- Search filters (Amazon's own refinement sidebar) ----------------------------------------
+  // Each option keeps only the k and rh of Amazon's own link, so applying it asks Amazon for exactly what
+  // amazon.com would show. Tracking parameters (qid, ref, ds, rnid, dc) are dropped.
+  const FILTER_KEY = /^[\w-]{1,60}$/;
+  const validRh = value => typeof value === 'string' && value.length <= 1000 && !/[\u0000-\u001f\u007f]/.test(value);
+  function refineFrom(href, q) {
+    let url;
+    try { url = new URL(href ?? '', 'https://www.amazon.com'); } catch { return null; }
+    if (url.origin !== 'https://www.amazon.com' || url.pathname !== '/s') return null;
+    const k = clean(url.searchParams.get('k')).slice(0, 200);
+    const rh = url.searchParams.get('rh') ?? '';
+    if (!k || !validRh(rh)) return null;
+    return k.toLowerCase() === clean(q).toLowerCase() ? { rh } : { rh, q: k };
+  }
+  function optionLabel(link) {
+    // Amazon names each option "Apply <label> filter to narrow results"; visible text can include popover copy.
+    const named = clean(link.getAttribute('aria-label')).match(/^(?:Apply|Remove)\s+(.+?)\s+filter\b/i)?.[1];
+    return clip(named || text(link) || link.getAttribute('title'), 80);
+  }
+  function parseFilters(doc, q) {
+    const root = doc.querySelector('#s-refinements');
+    if (!root) return [];
+    const sections = [];
+    let current = null;
+    for (const node of root.querySelectorAll('[role="heading"], .sf-refinement-heading, a.s-navigation-item, a.s-navigation-clear-link')) {
+      if (node.closest('#s-refinements-a11y-summary')) continue;
+      if (node.matches('[role="heading"], .sf-refinement-heading')) {
+        const title = clip(text(node), 60);
+        const hint = node.id.replace(/-title$/, '') || node.closest('[id^="filter-"]')?.id.slice(7) || '';
+        current = title ? { title, key: FILTER_KEY.test(hint) ? hint : '', multi: false, clear: null, options: [] } : null;
+        if (current) sections.push(current);
+        continue;
+      }
+      if (!current) continue;
+      const refine = refineFrom(node.getAttribute('href'), q);
+      if (!refine) continue;
+      if (node.classList.contains('s-navigation-clear-link')) { if (current.clear == null && !refine.q) current.clear = refine.rh; continue; }
+      const label = optionLabel(node);
+      if (!label || current.options.length >= 40 || current.options.some(option => option.label === label)) continue;
+      const key = node.closest('li[id]')?.id.split('/')[0];
+      if (!current.key && FILTER_KEY.test(key ?? '')) current.key = key;
+      const box = node.querySelector('input[type="checkbox"]');
+      if (box || node.querySelector('.a-checkbox')) current.multi = true;
+      const selected = node.getAttribute('aria-current') === 'true' || Boolean(box?.checked) || /^Remove\s/i.test(node.getAttribute('aria-label') ?? '');
+      current.options.push({ label, selected, ...refine });
+    }
+    return sections.filter(section => section.options.length || section.key === 'p_36').slice(0, 40);
+  }
+
+  function parseSearch(doc, { q = '', page = 1, sort = '', rh = '' } = {}) {
     const items = [];
     const seen = new Set();
     for (const card of doc.querySelectorAll('[data-component-type="s-search-result"][data-asin]')) {
@@ -123,7 +172,7 @@
     }
     const next = doc.querySelector('.s-pagination-next');
     const hasNext = Boolean(next && !next.classList.contains('s-pagination-disabled') && next.tagName === 'A');
-    return { q: String(q).slice(0, 200), page, sort: SORTS.includes(sort) ? sort : '', items, hasNext };
+    return { q: String(q).slice(0, 200), page, sort: SORTS.includes(sort) ? sort : '', rh: validRh(rh) ? rh : '', items, hasNext, filters: parseFilters(doc, q) };
   }
 
   // ---- Product -------------------------------------------------------------------------------
@@ -334,5 +383,5 @@
     };
   }
 
-  root.BareParse = { parseSearch, parseProduct, productCutoff, detectBlock, money, rating, count, imageId, text, SORTS, ASIN, IMAGE_ID };
+  root.BareParse = { parseSearch, parseFilters, parseProduct, productCutoff, detectBlock, money, rating, count, imageId, text, validRh, SORTS, ASIN, IMAGE_ID };
 })(globalThis);

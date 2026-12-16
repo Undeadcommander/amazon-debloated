@@ -53,7 +53,7 @@ On the Windows machine used to build this project, run `./start.ps1` in PowerShe
 
 1. In Bare, choose **Set up** and download `bare-cart-helper.zip`. Extract it.
 2. Open `chrome://extensions` or `edge://extensions`, turn on **Developer mode**, choose **Load unpacked**, and select the extracted folder.
-3. Refresh Bare. Search now runs live against Amazon US; product pages show photos, prices, ratings, highlights, and options; **Continue to Amazon** adds your cart quantities to your Amazon cart and verifies them.
+3. Refresh Bare. Search now runs live against Amazon US, with Amazon's own filters for each search (brand, price, reviews, delivery, size, and the rest) and the next page of results loaded ahead; product pages show photos, prices, ratings, highlights, and options; **Continue to Amazon** adds your cart quantities to your Amazon cart and verifies them.
 
 Bare keeps the pages it has fetched in your browser (IndexedDB, up to 300 entries) so repeat visits are instant: under 10 minutes old is used as is, up to 7 days old is shown immediately and refreshed in the background, and older is dropped. It also quietly warms product pages when you hover, press, touch or focus a product link (at most 2 at a time and 12 a minute, never on Save-Data). Product pages show Amazon's coupon line when there is one. `#/diagnostics` (linked from the footer) shows the bridge status, the last 20 requests (no queries or product numbers), and a **Clear cached Amazon data** button.
 
@@ -85,6 +85,7 @@ Tests cover the parsers (against trimmed snapshots of live Amazon pages), the ex
 | --- | --- |
 | `public/index.html` | App shell, meta CSP, accessible navigation |
 | `public/app.js` | Hash routes, live search, product pages, lists, cart |
+| `public/search.js` | Search filters and next-page preload (loaded when a search starts) |
 | `public/bridge.js` | Page-side client for the Bare Bridge protocol |
 | `public/core.js` | Validation, state normalization, and cart logic |
 | `public/styles.css`, `public/theme.js` | Responsive UI and System/Light/Dark/Sand/Ocean themes |

@@ -290,10 +290,13 @@ async function handle({ type, payload }) {
     const page = payload?.page ?? 1;
     const sort = payload?.sort ?? '';
     const priority = payload?.priority ?? 'normal';
-    if (!Number.isInteger(page) || page < 1 || page > 20 || !SORTS.includes(sort) || !['normal', 'low'].includes(priority)) {
+    // rh is Amazon's own refinement string, taken from its filter links (see parse.js), e.g. 'p_123:3271,p_72:2661618011'.
+    const rh = payload?.rh ?? '';
+    if (!Number.isInteger(page) || page < 1 || page > 20 || !SORTS.includes(sort) || !['normal', 'low'].includes(priority) ||
+        typeof rh !== 'string' || rh.length > 1000 || /[\u0000-\u001f\u007f]/.test(rh)) {
       throw new BridgeError('bad-request');
     }
-    return amazonPage('search', { q: query(payload?.q), page, sort }, priority);
+    return amazonPage('search', rh ? { q: query(payload?.q), page, sort, rh } : { q: query(payload?.q), page, sort }, priority);
   }
   if (type === 'product') {
     const priority = payload?.priority ?? 'normal';

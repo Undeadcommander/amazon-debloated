@@ -34,7 +34,7 @@ let renderId = 0;
 let showSponsored = false;
 let sponsoredFor = '';
 let viewItems = new Map();
-let lastResults = null;
+let lastResults = null; // [result, { q, page, sort, rh }]
 let backHref = '#/';
 let currentProduct = null;
 let suggest = { items: [], active: -1, seq: 0, timer: 0 };
@@ -214,62 +214,77 @@ function setupPrompt(text) {
   return `<div class="status" role="status"><p>${esc(text)}</p><div class="status-actions"><button class="button" data-action="setup">Set up Bare Bridge</button></div></div>`;
 }
 
+const searchKey = ({ q, page, sort, rh }) => JSON.stringify([q.toLowerCase(), page, sort, rh]);
+
+async function fetchSearch(params, low) {
+  const { q, page, sort, rh } = params, epoch = cacheEpoch, key = searchKey(params);
+  const result = cleanSearch(await bridge.request('search', { q, page, sort, ...rh && { rh }, ...low && { priority: 'low' } }, low ? { timeout: 1e4 } : {}), q, page, sort, rh);
+  if (!result) throw fail('unavailable');
+  if (epoch === cacheEpoch) { searchCache.set(key, result); void store.set(`search:${key}`, result); }
+  return result;
+}
+
+// ---- Filters and next-page preload live in search.js, loaded as a search starts (alongside the request to Amazon) ----
+let extras, extrasLoad;
+const loadExtras = () => extrasLoad ??= import('./search.js').then(m => {
+  extras = m.createSearchExtras({ esc, icon, empty, searchKey, fetchSearch, searchCache, store, inflight, route, paint: paintResults, ready: () => bridge.available().then(ok => ok && bridgeState !== 'no'), epoch: () => cacheEpoch }, lastResults);
+}, () => { extrasLoad = null; });
+
 async function renderSearch(id) {
-  const { q, page, sort } = searchParams(route().params);
+  const params = searchParams(route().params);
+  const { q, page, sort, rh } = params;
   if (sponsoredFor !== q) { sponsoredFor = q; showSponsored = false; }
   if (bridgeState === 'no') {
     main.innerHTML = `<div class="page-head"><div><div class="eyebrow muted">Search</div><h1>${q ? `Search for “${esc(q)}”` : 'Search Amazon'}</h1><p>Live results need the free Bare Bridge extension. Without it you can still search on Amazon and add product links here.</p></div></div>
-      <div class="status-actions solo">${external(q ? amazonSearchUrl(q) : AMAZON_HOME, 'Search on Amazon', 'button')}<button class="button secondary" data-action="setup">Set up Bare Bridge</button><button class="button secondary" data-action="import">${icon('plus')} Add a product link</button></div>`;
+      <div class="status-actions solo">${external(q ? amazonSearchUrl(q, rh) : AMAZON_HOME, 'Search on Amazon', 'button')}<button class="button secondary" data-action="setup">Set up Bare Bridge</button><button class="button secondary" data-action="import">${icon('plus')} Add a product link</button></div>`;
     return;
   }
   main.innerHTML = `<section class="search-head">${searchForm(q)}</section><p id="sync" class="sync" role="status"></p><div id="search-body"></div>`;
   const body = $('#search-body');
   if (!q) { body.innerHTML = empty('What are you looking for?', 'Type a few words above. Results come straight from Amazon, without the noise.'); return; }
-  const key = `${q.toLowerCase()}|${page}|${sort}`;
+  void loadExtras();
+  const key = searchKey(params);
   let hit = searchCache.get(key);
   if (!hit) {
-    body.innerHTML = `<p class="sr-only" role="status">Searching Amazon…</p>${skeleton()}`;
+    const grid = `<p class="sr-only" role="status">Searching Amazon…</p>${skeleton()}`;
+    body.innerHTML = extras?.loading(lastResults, params, grid) ?? grid;
     const old = await store.get(`search:${key}`);
     if (id !== renderId) return;
-    if (old) { searchCache.set(key, old.data, old.at); hit = searchCache.get(key); }
+    hit = searchCache.get(key);
+    if (!hit && old) { searchCache.set(key, old.data, old.at); hit = searchCache.get(key); }
   }
-  if (hit) paintResults(hit.value, q, page, sort);
-  if (hit?.fresh) return;
+  if (hit) paintResults(hit.value, params);
+  if (hit?.fresh) return extras?.preloadNext(hit.value, params);
   if (hit) setSync('Checking for updates…', id);
-  const epoch = cacheEpoch;
-  once(`s:${key}`, async () => {
-    const result = cleanSearch(await bridge.request('search', { q, page, sort }), q, page, sort);
-    if (!result) throw fail('unavailable');
-    if (epoch === cacheEpoch) {
-      searchCache.set(key, result);
-      void store.set(`search:${key}`, result);
-      for (const item of result.items) { const known = productCache.get(item.id); if (!known || known.value.partial) productCache.set(item.id, { ...shell(item), partial: true }); }
-    }
-    return result;
-  }).then(result => {
+  once(`s:${key}`, async () => (await extras?.pending(params)) || fetchSearch(params)).then(result => {
     if (id !== renderId) return;
-    if (!hit || JSON.stringify(result) !== JSON.stringify(hit.value)) paintResults(result, q, page, sort);
+    if (!hit || JSON.stringify(result) !== JSON.stringify(hit.value)) paintResults(result, params);
     if (hit) setSync('Updated just now', id, true);
+    extras?.preloadNext(result, params);
   }, error => {
     if (id !== renderId) return;
     if (error.code === 'no-bridge') { bridgeState = 'no'; render(); return; }
-    if (hit) { setSync('', id); $('#search-body').insertAdjacentHTML('afterbegin', errorBlock(error.code, amazonSearchUrl(q))); return; }
-    $('#search-body').innerHTML = errorBlock(error.code, amazonSearchUrl(q));
+    if (hit) { setSync('', id); $('#search-body').insertAdjacentHTML('afterbegin', errorBlock(error.code, amazonSearchUrl(q, rh))); return; }
+    $('#search-body').innerHTML = errorBlock(error.code, amazonSearchUrl(q, rh));
   });
 }
 
-function paintResults(result, q, page, sort) {
+function paintResults(result, params) {
   const body = $('#search-body');
   if (!body) return;
+  const { q, page, sort, rh } = params;
   viewItems = new Map(result.items.map(i => [i.id, i]));
-  lastResults = [result, q, page, sort];
+  for (const item of result.items) { const known = productCache.get(item.id); if (!known || known.value.partial) productCache.set(item.id, { ...shell(item), partial: true }); }
+  lastResults = [result, params];
   const sponsored = result.items.filter(i => i.sponsored).length;
   const items = result.items.filter(i => showSponsored || !i.sponsored);
-  const link = p => `${searchHash(q, p, sort)}`;
+  const link = p => esc(searchHash(q, p, sort, rh));
+  const f = extras?.parts(result, params) ?? { button: '', notice: '', layout: '', aside: '', chips: '' };
   body.innerHTML = `<div class="search-tools"><h1 class="results-title">Results for “${esc(q)}”</h1><span id="result-count" role="status" aria-live="polite">${items.length} ${items.length === 1 ? 'result' : 'results'} · page ${page}</span>
-    <div class="catalog-tools">${sponsored ? `<button class="text-button" data-action="toggle-sponsored" aria-pressed="${showSponsored}">${showSponsored ? 'Hide' : 'Show'} ${sponsored} sponsored</button>` : ''}<label class="sr-only" for="sort">Sort results</label><select id="sort">${SORTS.map(([value, label]) => `<option value="${value}" ${value === sort ? 'selected' : ''}>${esc(label)}</option>`).join('')}</select>${external(amazonSearchUrl(q), 'Open on Amazon', 'text-button')}</div></div>
-    <div class="grid">${items.length ? items.map((p, i) => card(p, {}, i)).join('') : empty('Nothing to show here.', 'Try different words, or open this search on Amazon.', external(amazonSearchUrl(q), 'Open on Amazon', 'button secondary'))}</div>
-    ${page > 1 || result.hasNext ? `<nav class="pager" aria-label="Pages">${page > 1 ? `<a class="button secondary" href="${link(page - 1)}" rel="prev">← Previous</a>` : '<span></span>'}<span class="muted">Page ${page}</span>${result.hasNext ? `<a class="button secondary" href="${link(page + 1)}" rel="next">Next →</a>` : '<span></span>'}</nav>` : ''}`;
+    <div class="catalog-tools">${f.button}${sponsored ? `<button class="text-button" data-action="toggle-sponsored" aria-pressed="${showSponsored}">${showSponsored ? 'Hide' : 'Show'} ${sponsored} sponsored</button>` : ''}<label class="sr-only" for="sort">Sort results</label><select id="sort">${SORTS.map(([value, label]) => `<option value="${value}" ${value === sort ? 'selected' : ''}>${esc(label)}</option>`).join('')}</select>${external(amazonSearchUrl(q, rh), 'Open on Amazon', 'text-button')}</div></div>
+    ${f.notice}<div class="search-layout${f.layout}">${f.aside}<div class="search-results">${f.chips}
+    <div class="grid">${items.length ? items.map((p, i) => card(p, {}, i)).join('') : f.empty ?? empty('Nothing to show here.', 'Try different words, or open this search on Amazon.', external(amazonSearchUrl(q, rh), 'Open on Amazon', 'button secondary'))}</div>
+    ${page > 1 || result.hasNext ? `<nav class="pager" aria-label="Pages">${page > 1 ? `<a class="button secondary" href="${link(page - 1)}" rel="prev">← Previous</a>` : '<span></span>'}<span class="muted">Page ${page}</span>${result.hasNext && page < 20 ? `<a class="button secondary" href="${link(page + 1)}" rel="next">Next →</a>` : '<span></span>'}</nav>` : ''}</div></div>`;
 }
 
 // ---- Autocomplete ----
@@ -741,8 +756,8 @@ document.addEventListener('input', event => {
 document.addEventListener('change', event => {
   const { target } = event;
   if (target.id === 'sort') {
-    const { q } = searchParams(route().params);
-    location.hash = searchHash(q, 1, target.value);
+    const { q, rh } = searchParams(route().params);
+    location.hash = searchHash(q, 1, target.value, rh);
   }
   if (target.dataset.variant != null && currentProduct?.variants) {
     const i = Number(target.dataset.variant);

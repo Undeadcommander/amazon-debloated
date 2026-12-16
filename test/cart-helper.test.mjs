@@ -104,7 +104,8 @@ test('search and product requests are validated, deduplicated, cached, and parse
     ? { q: params.q, page: params.page, sort: params.sort, items: [], hasNext: false }
     : { asin: params.asin, title: 'Lamp' } });
   for (const bad of [request('search', { q: '' }), request('search', { q: 'x'.repeat(201) }), request('search', { q: 'lamp', page: 0 }),
-    request('search', { q: 'lamp', sort: 'evil' }), request('product', { asin: 'not-an-asin' }), request('nope')]) {
+    request('search', { q: 'lamp', sort: 'evil' }), request('search', { q: 'lamp', rh: 7 }), request('search', { q: 'lamp', rh: 'x'.repeat(1001) }),
+    request('search', { q: 'lamp', rh: 'p_72:1\nX' }), request('product', { asin: 'not-an-asin' }), request('nope')]) {
     assert.deepEqual(await helper.send(bad, bare), { ok: false, error: 'bad-request' });
   }
   const [a, b] = await Promise.all([
@@ -116,6 +117,10 @@ test('search and product requests are validated, deduplicated, cached, and parse
   await helper.send(request('search', { q: 'desk lamp', page: 2, sort: 'price-asc-rank' }), bare);
   assert.equal(helper.calls.length, 1, 'concurrent and repeated searches share one Amazon fetch');
   assert.deepEqual(await helper.send(request('product', { asin: 'B012345678' }), bare), { ok: true, data: { asin: 'B012345678', title: 'Lamp' } });
+  // Filters travel to the parser as Amazon's refinement string, and filtered searches are cached apart.
+  await helper.send(request('search', { q: 'desk lamp', page: 2, sort: 'price-asc-rank', rh: 'p_123:3271,p_72:1' }), bare);
+  assert.deepEqual(JSON.parse(JSON.stringify(helper.calls.at(-1))), ['search', { q: 'desk lamp', page: 2, sort: 'price-asc-rank', rh: 'p_123:3271,p_72:1' }]);
+  assert.equal(helper.calls.length, 3);
 });
 
 test('a verification page opens the circuit breaker instead of retrying Amazon', async () => {

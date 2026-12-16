@@ -23,7 +23,11 @@ export function parseAsin(input) {
 }
 
 export function amazonProductUrl(asin) { return `https://www.amazon.com/dp/${parseAsin(asin)}`; }
-export function amazonSearchUrl(query) { return `https://www.amazon.com/s?${new URLSearchParams({ k: query.trim() || 'everyday essentials' })}`; }
+export function amazonSearchUrl(query, rh = '') {
+  const params = new URLSearchParams({ k: query.trim() || 'everyday essentials' });
+  if (rh) params.set('rh', rh);
+  return `https://www.amazon.com/s?${params}`;
+}
 
 const IMAGE_SIZES = { card: '_AC_UL320_', card2x: '_AC_UL640_', detail: '_AC_SL1000_', thumb: '_AC_US100_' };
 /** Builds an Amazon image URL from a validated ImageId. Raw URLs are never accepted. */
@@ -185,9 +189,52 @@ export function cleanItem(raw) {
   return { id: raw.asin, title, brand: orNull(raw.brand, 80), price: num(raw.price), listPrice: num(raw.listPrice), rating: num(raw.rating, 5), reviews: reviews == null ? null : Math.round(reviews), image: isImageId(raw.image) ? raw.image : null, badge: orNull(raw.badge, 40), sponsored: raw.sponsored === true };
 }
 
-export function cleanSearch(raw, q = '', page = 1, sort = '') {
+export function cleanSearch(raw, q = '', page = 1, sort = '', rh = '') {
   if (!raw || typeof raw !== 'object' || !Array.isArray(raw.items)) return null;
-  return { q, page, sort, items: raw.items.slice(0, 100).map(cleanItem).filter(Boolean), hasNext: raw.hasNext === true };
+  return { q, page, sort, rh, items: raw.items.slice(0, 100).map(cleanItem).filter(Boolean), hasNext: raw.hasNext === true, filters: cleanFilters(raw.filters) };
+}
+
+// ---- Search filters: Amazon's own refinements. `rh` is Amazon's refinement string, e.g. 'p_123:3271,p_72:2661618011'. ----
+/** A refinement string as Amazon writes it, or `fallback` when it is not a short, plain string. */
+export const cleanRh = (value, fallback = '') => typeof value === 'string' && value.length <= 1000 && !/[\u0000-\u001f\u007f]/.test(value) ? value : fallback;
+const FILTER_KEY_RE = /^[\w-]{1,60}$/;
+
+/** → [{ title, key, multi, clear, options: [{ label, selected, rh, q }] }], or null when the extension sent none (older versions). */
+export function cleanFilters(raw) {
+  if (!Array.isArray(raw)) return null;
+  const sections = [];
+  for (const s of raw.slice(0, 40)) {
+    const title = str(s?.title, 60);
+    if (!title || !Array.isArray(s.options)) continue;
+    const options = [];
+    for (const o of s.options.slice(0, 40)) {
+      const label = str(o?.label, 80);
+      const rh = cleanRh(o?.rh, null);
+      if (!label || rh == null || options.some(x => x.label === label)) continue;
+      options.push({ label, selected: o.selected === true, rh, q: orNull(o.q, 200) });
+    }
+    const key = typeof s.key === 'string' && FILTER_KEY_RE.test(s.key) ? s.key : '';
+    if (options.length || key === 'p_36') sections.push({ title, key, multi: s.multi === true, clear: cleanRh(s.clear, null), options });
+  }
+  return sections;
+}
+
+const PRICE_TERM = /^p_36:(\d*)-(\d*)$/;
+/** The price range in `rh` (Amazon writes p_36 in cents), in dollars: { min, max } with null for an open end. */
+export function priceRange(rh) {
+  const term = String(rh ?? '').split(',').find(t => PRICE_TERM.test(t));
+  if (!term) return null;
+  const [, low, high] = term.match(PRICE_TERM);
+  const dollars = cents => cents === '' || !Number.isFinite(Number(cents)) ? null : Number(cents) / 100;
+  const min = dollars(low), max = dollars(high);
+  return min == null && max == null ? null : { min, max };
+}
+/** `rh` with its price range replaced; no min and no max removes the price filter. */
+export function withPrice(rh, min, max) {
+  const terms = String(rh ?? '').split(',').filter(t => t && !t.startsWith('p_36:'));
+  const cents = value => value == null ? '' : String(Math.round(value * 100));
+  if (min != null || max != null) terms.push(`p_36:${cents(min)}-${cents(max)}`);
+  return terms.join(',');
 }
 
 // Optional (older extensions never send it); a coupon line longer than 80 characters is dropped, not cut.
@@ -228,12 +275,13 @@ export function parseRoute(hash) {
 export function searchParams(params) {
   const sort = params.get('sort') || '';
   const page = Math.trunc(Number(params.get('page'))) || 1;
-  return { q: (params.get('q') || '').trim().slice(0, 200), page: Math.min(100, Math.max(1, page)), sort: SORTS.some(([value]) => value === sort) ? sort : '' };
+  return { q: (params.get('q') || '').trim().slice(0, 200), page: Math.min(20, Math.max(1, page)), sort: SORTS.some(([value]) => value === sort) ? sort : '', rh: cleanRh(params.get('rh') ?? '') };
 }
-export function searchHash(q, page = 1, sort = '') {
+export function searchHash(q, page = 1, sort = '', rh = '') {
   const params = new URLSearchParams({ q });
   if (page > 1) params.set('page', String(page));
   if (sort) params.set('sort', sort);
+  if (rh) params.set('rh', rh);
   return `#/search?${params}`;
 }
 

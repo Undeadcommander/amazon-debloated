@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseAsin, amazonProductUrl, amazonSearchUrl, normalizeState, filterProducts, cartSummary, imageUrl, snapshot, cleanItem, cleanSearch, cleanProduct, cleanSuggestions, createCache, parseRoute, searchParams, searchHash } from '../public/core.js';
+import { parseAsin, amazonProductUrl, amazonSearchUrl, normalizeState, filterProducts, cartSummary, imageUrl, snapshot, cleanItem, cleanSearch, cleanProduct, cleanSuggestions, createCache, parseRoute, searchParams, searchHash, cleanFilters, cleanRh, priceRange, withPrice } from '../public/core.js';
 import * as core from '../public/core.js';
 
 const product = { id: 'B012345678', title: 'Desk lamp', price: 12.34, brand: null, image: null, note: '' };
@@ -79,8 +79,39 @@ test('bridge search items are validated and malformed ones dropped', () => {
   assert.deepEqual([odd.price, odd.rating, odd.image, odd.sponsored], [null, null, null, false]);
   const result = cleanSearch({ items: [good, { asin: 'bad' }, 7], hasNext: 1 }, 'lamp', 2, 'review-rank');
   assert.equal(result.items.length, 1);
-  assert.deepEqual([result.q, result.page, result.sort, result.hasNext], ['lamp', 2, 'review-rank', false]);
+  assert.deepEqual([result.q, result.page, result.sort, result.rh, result.hasNext, result.filters], ['lamp', 2, 'review-rank', '', false, null]);
   assert.equal(cleanSearch({ items: 'x' }), null);
+});
+
+test('search filters from the bridge are validated; older extensions send none', () => {
+  const raw = [
+    { title: ' Brands ', key: 'p_123', multi: true, clear: '', options: [{ label: 'Anker', selected: true, rh: 'p_123:3271' }, { label: 'Anker', rh: 'p_123:9' }, { label: '', rh: 'x' }, { label: 'Bad', rh: 'a\u0000b' }, { label: 'Long', rh: 'x'.repeat(1001) }, { label: 'Belkin', selected: 'yes', rh: 'p_123:157711' }] },
+    { title: 'Popular Shopping Ideas', key: 'evil key!', options: [{ label: '6ft', rh: '', q: '6ft usb c cable' }] },
+    { title: 'Price', key: 'p_36', options: [] },
+    { title: 'Empty', options: [] }, { title: '', options: [{ label: 'x', rh: '' }] }, null,
+  ];
+  assert.deepEqual(cleanFilters(raw), [
+    { title: 'Brands', key: 'p_123', multi: true, clear: '', options: [{ label: 'Anker', selected: true, rh: 'p_123:3271', q: null }, { label: 'Belkin', selected: false, rh: 'p_123:157711', q: null }] },
+    { title: 'Popular Shopping Ideas', key: '', multi: false, clear: null, options: [{ label: '6ft', selected: false, rh: '', q: '6ft usb c cable' }] },
+    { title: 'Price', key: 'p_36', multi: false, clear: null, options: [] },
+  ]);
+  assert.equal(cleanFilters(undefined), null);
+  assert.equal(cleanSearch({ items: [], filters: raw }, 'lamp', 1, '', 'p_123:3271').filters.length, 3);
+  assert.equal(cleanSearch({ items: [] }, 'lamp', 1, '', 'p_123:3271').rh, 'p_123:3271');
+  assert.equal(cleanRh('p_72:1248909011'), 'p_72:1248909011');
+  assert.equal(cleanRh(7), '');
+  assert.equal(cleanRh('a\nb', null), null);
+});
+
+test('price ranges read and write Amazon\'s p_36 refinement in cents', () => {
+  assert.deepEqual(priceRange('p_123:3271,p_36:1000-2550'), { min: 10, max: 25.5 });
+  assert.deepEqual(priceRange('p_36:-1000'), { min: null, max: 10 });
+  assert.deepEqual(priceRange('p_36:2000-'), { min: 20, max: null });
+  assert.equal(priceRange('p_123:3271'), null);
+  assert.equal(priceRange('p_36:-'), null); // no bounds is no price filter
+  assert.equal(withPrice('p_123:3271,p_36:1000-1500', 12, 30.5), 'p_123:3271,p_36:1200-3050');
+  assert.equal(withPrice('', null, 40), 'p_36:-4000');
+  assert.equal(withPrice('p_36:1000-1500,p_72:1', null, null), 'p_72:1');
 });
 test('bridge products are validated, including variants', () => {
   const dto = { asin: 'B000000001', title: 'Lamp', brand: 'Acme', price: 5, listPrice: null, rating: 4, reviews: 10, images: ['71k0d1eTetL', 'bad id', 'https://x.test/a.jpg'], bullets: ['One', '', 5], details: [['Color', 'Red'], ['x'], 'bad'], breadcrumbs: ['Home'], availability: 'In Stock', buyable: true, soldBy: 'Amazon', shipsFrom: null, variants: { dimensions: ['Color'], options: [{ asin: 'B000000002', values: ['Red'] }, { asin: 'bad', values: ['Blue'] }, { asin: 'B000000003', values: ['Blue', 'Extra'] }] } };
@@ -104,11 +135,14 @@ test('suggestions are trimmed, deduplicated and capped at eight', () => {
 test('search routes parse and build consistently', () => {
   assert.deepEqual(parseRoute('#/search?q=a+b&page=2').path, '/search');
   assert.deepEqual(parseRoute('').path, '/');
-  assert.deepEqual(searchParams(new URLSearchParams('q=%20lamp%20&page=3&sort=review-rank')), { q: 'lamp', page: 3, sort: 'review-rank' });
-  assert.deepEqual(searchParams(new URLSearchParams('page=-4&sort=evil')), { q: '', page: 1, sort: '' });
-  assert.equal(searchParams(new URLSearchParams('page=9999')).page, 100);
+  assert.deepEqual(searchParams(new URLSearchParams('q=%20lamp%20&page=3&sort=review-rank')), { q: 'lamp', page: 3, sort: 'review-rank', rh: '' });
+  assert.deepEqual(searchParams(new URLSearchParams('page=-4&sort=evil')), { q: '', page: 1, sort: '', rh: '' });
+  assert.equal(searchParams(new URLSearchParams('page=9999')).page, 20, 'Bare Bridge serves pages 1–20');
+  assert.equal(searchParams(new URLSearchParams('q=lamp&rh=p_123%3A3271%2Cp_72%3A1')).rh, 'p_123:3271,p_72:1');
   assert.equal(searchHash('desk lamp'), '#/search?q=desk+lamp');
   assert.equal(searchHash('lamp', 2, 'price-asc-rank'), '#/search?q=lamp&page=2&sort=price-asc-rank');
+  assert.equal(searchHash('lamp', 1, '', 'p_123:3271'), '#/search?q=lamp&rh=p_123%3A3271');
+  assert.deepEqual(searchParams(parseRoute(searchHash('lamp', 2, 'review-rank', 'p_36:-1000,p_72:1')).params), { q: 'lamp', page: 2, sort: 'review-rank', rh: 'p_36:-1000,p_72:1' });
 });
 
 test('the cache evicts the least recently used entry and reports freshness', () => {

@@ -6,7 +6,7 @@ import { JSDOM } from 'jsdom';
 
 runInThisContext(await readFile(new URL('../extension/parse.js', import.meta.url), 'utf8'));
 runInThisContext(await readFile(new URL('../extension/amazon-data.js', import.meta.url), 'utf8'));
-const { parseSearch, parseProduct, productCutoff, detectBlock, money, count, rating } = globalThis.BareParse;
+const { parseSearch, parseFilters, parseProduct, productCutoff, detectBlock, money, count, rating } = globalThis.BareParse;
 const fixture = name => readFile(new URL(`./fixtures/${name}`, import.meta.url), 'utf8');
 const documentOf = html => new JSDOM(html).window.document;
 // Snapshots from live Amazon US pages (Dec 2026), trimmed to the parts the parser reads.
@@ -235,4 +235,58 @@ test('productCutoff and BareData stop streaming product HTML early without losin
     globalThis.fetch = prevFetch;
     globalThis.DOMParser = prevDOMParser;
   }
+});
+
+test('Amazon\'s filter sidebar becomes sections of options carrying only Amazon\'s own k and rh', async () => {
+  const doc = documentOf(await fixture('search-filters.html'));
+  const filters = parseFilters(doc, 'usb c cable');
+  assert.deepEqual(filters, [
+    { title: 'Popular Shopping Ideas', key: '', multi: false, clear: null, options: [
+      { label: '6ft', selected: false, rh: '', q: '6ft usb c cable' },
+      { label: 'Same words', selected: false, rh: '' },
+    ] },
+    { title: 'Eligible for Free Shipping', key: 'p_76', multi: true, clear: null, options: [
+      { label: 'Free Shipping by Amazon', selected: false, rh: 'p_123:3271,p_76:1249137011' },
+    ] },
+    { title: 'Brands', key: 'p_123', multi: true, clear: '', options: [
+      { label: 'Anker', selected: true, rh: '' },
+      { label: 'Amazon Basics', selected: false, rh: 'p_123:3271|234478' },
+      { label: 'Belkin', selected: false, rh: 'p_123:3271|157711' },
+    ] },
+    { title: 'Customer Review', key: 'p_72', multi: false, clear: null, options: [{ label: '4 Stars & Up', selected: false, rh: 'p_123:3271,p_72:2661618011' }] },
+    { title: 'Color', key: 'p_n_g-1001308730111', multi: false, clear: null, options: [{ label: 'Black', selected: false, rh: 'p_123:3271,p_n_g-1001308730111:2569815011' }] },
+    { title: 'Deals & Discounts', key: 'p_n_deal_type', multi: false, clear: null, options: [{ label: 'All Discounts', selected: false, rh: 'p_123:3271,p_n_deal_type:23566065011' }] },
+    { title: 'Price', key: 'p_36', multi: false, clear: null, options: [{ label: 'Up to $10', selected: false, rh: 'p_123:3271,p_36:-1000' }] },
+  ]);
+  // Tracking parameters (qid, ref, ds, rnid) never reach the DTO.
+  assert.doesNotMatch(JSON.stringify(filters), /qid|ref=|ds=|rnid|evil/);
+  const result = parseSearch(doc, { q: 'usb c cable', page: 1, sort: '', rh: 'p_123:3271' });
+  assert.equal(result.rh, 'p_123:3271');
+  assert.equal(result.filters.length, 7);
+  assert.equal(parseSearch(doc, { q: 'x', rh: 'a\u0000b' }).rh, '');
+  assert.deepEqual(parseFilters(documentOf('<p>No sidebar</p>'), 'x'), []);
+  // Price stays even when Amazon shows only the slider (no preset price links), so the custom min/max box stays usable.
+  assert.deepEqual(parseFilters(documentOf('<div id="s-refinements"><div id="filter-p_36"><div class="sf-refinement-heading">Price</div></div></div>'), 'lamp'), [
+    { title: 'Price', key: 'p_36', multi: false, clear: null, options: [] },
+  ]);
+});
+
+test('a filtered search asks Amazon with its refinement string', async () => {
+  const prevFetch = globalThis.fetch;
+  const prevDOMParser = globalThis.DOMParser;
+  const urls = [];
+  try {
+    globalThis.DOMParser = new JSDOM('').window.DOMParser;
+    globalThis.fetch = async url => { urls.push(url); return { status: 200, url, text: async () => '<html><body></body></html>' }; };
+    const result = await globalThis.BareData.fetchAndParse('search', { q: 'usb c cable', page: 2, sort: 'price-asc-rank', rh: 'p_123:3271|234478,p_36:-1000' });
+    assert.deepEqual(result.filters, []);
+    await globalThis.BareData.fetchAndParse('search', { q: 'lamp', page: 1, sort: '' });
+  } finally {
+    globalThis.fetch = prevFetch;
+    globalThis.DOMParser = prevDOMParser;
+  }
+  const url = new URL(urls[0]);
+  assert.equal(url.origin + url.pathname, 'https://www.amazon.com/s');
+  assert.deepEqual(Object.fromEntries(url.searchParams), { k: 'usb c cable', rh: 'p_123:3271|234478,p_36:-1000', page: '2', s: 'price-asc-rank' });
+  assert.equal(urls[1], 'https://www.amazon.com/s?k=lamp');
 });

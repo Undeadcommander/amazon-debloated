@@ -33,23 +33,32 @@ Content script → page (exactly one response per request `id`):
 
 | type | payload | data |
 |---|---|---|
-| `ping` | `{}` | `{ ready: true, version: '2.1.2' }` |
+| `ping` | `{}` | `{ ready: true, version: '2.2.0' }` |
 | `suggest` | `{ q }` (1–200 chars) | `{ q, suggestions: string[] }` (≤ 10) |
-| `search` | `{ q, page = 1, sort = '', priority? }` | `SearchResult` |
+| `search` | `{ q, page = 1, sort = '', rh = '', priority? }` | `SearchResult` |
 | `product` | `{ asin, priority? }` | `Product` |
 | `cart:open` | `{ items: [{ id: ASIN, quantity: 1–99 }] }` (1–50, unique) | `{ opened: true }` |
 
 `sort` is one of `''` (relevance), `'price-asc-rank'`, `'price-desc-rank'`, `'review-rank'`, `'date-desc-rank'`
 (Amazon's own sort, so ordering is correct across all pages, not just one page of cards).
 
+`rh` is Amazon's own refinement string (its `rh=` URL parameter, e.g. `'p_123:3271|234478,p_72:2661618011'`: terms joined by
+`,`, values of one term by `|`). The app never composes it except for the price range (`p_36:<min cents>-<max cents>`, either end
+may be empty); otherwise it sends back exactly the `rh` of a `FilterOption` that the extension read from Amazon's sidebar, so a
+filtered search is the one amazon.com would show. It is a string of at most 1000 characters with no control characters, or
+`bad-request`. Extensions before 2.2.0 ignore `rh` and send no `filters`; the app then says the results are not filtered.
+
 ### Priority (prefetching)
 
 `search` and `product` accept an optional `priority: 'low'`. A low-priority request is a prefetch: the extension
 answers from its own cache or **fails fast with `busy`** instead of queueing behind or ahead of real requests.
 Omitting `priority` (or passing `'normal'`) means a normal request; other values fail with `bad-request`. The app treats any prefetch error silently:
-no UI, no retry. If the user then opens the page, it asks again normally. The app prefetches only product pages,
-on hover (after 120 ms), press, touch or keyboard focus of a product link, with at most 2 in flight and 12 per minute,
-never when `navigator.connection.saveData` is set, and never when the bridge is not available.
+no UI, no retry. If the user then opens the page, it asks again normally. The app prefetches product pages
+on hover (after 120 ms), press, touch or keyboard focus of a product link, with at most 2 in flight and 12 per minute.
+It also preloads the **next page of search results** (same `q`, `sort` and `rh`, `page + 1` up to 20) once a results page is
+shown with fresh data and `hasNext`, and warms the first 8 card photos of that page; a page visit reuses a preload still in
+flight. A preload that fails with `busy` is tried once more after 3 s if the person is still on the page before it. Neither
+kind runs when `navigator.connection.saveData` is set or when the bridge is not available.
 
 ## DTOs
 
@@ -71,7 +80,23 @@ interface SearchItem {
   badge: string | null;    // e.g. 'Best Seller', 'Overall Pick' (≤ 40)
   sponsored: boolean;      // true only for ads; the app hides these by default
 }
-interface SearchResult { q: string; page: number; sort: string; items: SearchItem[]; hasNext: boolean; }
+interface SearchResult { q: string; page: number; sort: string; rh: string; items: SearchItem[]; hasNext: boolean;
+  filters: SearchFilter[]; }       // rh and filters: since 2.2.0
+
+// Amazon's refinement sidebar for this search, in Amazon's order (≤ 40 sections, ≤ 40 options each).
+interface SearchFilter {
+  title: string;                   // ≤ 60, e.g. 'Brands', 'Customer Reviews', 'Price', 'Delivery Day', "Men's Shoe Size"
+  key: string;                     // Amazon's refinement key, e.g. 'p_123', 'p_72', 'p_36' (price); '' when unknown
+  multi: boolean;                  // Amazon shows checkboxes (several values can combine)
+  clear: string | null;            // rh of Amazon's "Clear" link for this section, when shown
+  options: FilterOption[];
+}
+interface FilterOption {
+  label: string;                   // ≤ 80, e.g. 'Anker', '4 Stars & Up', 'Up to $10', 'Black'
+  selected: boolean;               // in effect now; its rh then removes it, as on Amazon
+  rh: string;                      // the search's full refinement string after choosing this option
+  q?: string;                      // only when Amazon's link searches other words ("Popular Shopping Ideas")
+}
 
 interface Product {
   asin: string;

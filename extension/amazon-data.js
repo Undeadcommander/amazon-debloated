@@ -2,7 +2,7 @@
 // into a DTO. Runs where DOMParser exists: the offscreen document (Chromium) or the event page (Firefox).
 (function (root) {
   const ORIGIN = 'https://www.amazon.com';
-  const { parseSearch, parseProduct, productCutoff, detectBlock, SORTS, ASIN } = root.BareParse;
+  const { parseSearch, parseProduct, productCutoff, detectBlock, validRh, SORTS, ASIN } = root.BareParse;
 
   class BridgeError extends Error {
     constructor(code) { super(code); this.code = code; }
@@ -11,6 +11,7 @@
   function pageUrl(kind, params) {
     if (kind === 'search') {
       const query = new URLSearchParams({ k: params.q });
+      if (params.rh && validRh(params.rh)) query.set('rh', params.rh);
       if (params.page > 1) query.set('page', String(params.page));
       if (params.sort && SORTS.includes(params.sort)) query.set('s', params.sort);
       return `${ORIGIN}/s?${query}`;

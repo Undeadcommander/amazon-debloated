@@ -9,6 +9,7 @@ import * as diagnosticsModule from '../public/diagnostics.js';
 import * as dataModule from '../public/data.js';
 import * as guideModule from '../public/guide.js';
 import * as formsModule from '../public/forms.js';
+import * as searchModule from '../public/search.js';
 import { fakeIDB } from './fixtures/fake-idb.mjs';
 import { fakeD1 } from './fixtures/fake-d1.mjs';
 import { handle } from '../server/api.js';
@@ -20,7 +21,7 @@ const IMG = '71k0d1eTetL';
  * Boots the real index.html + app.js in jsdom. Pass `bridge` ({ search, product, suggest, 'cart:open' } handlers) to
  * simulate the Bare Bridge extension; handlers may throw a protocol error code string.
  */
-async function boot(savedState, { bridge, idb, now, fetch, before, userAgent, installed = () => true } = {}) {
+async function boot(savedState, { bridge, idb, now, fetch, before, userAgent, installed = () => true, searchReady } = {}) {
   const html = await readFile(new URL('../public/index.html', import.meta.url), 'utf8');
   const dom = new JSDOM(html, { url: 'http://localhost:3000/', runScripts: 'outside-only', pretendToBeVisual: true });
   const w = dom.window;
@@ -51,6 +52,8 @@ async function boot(savedState, { bridge, idb, now, fetch, before, userAgent, in
   w.__diagnostics = diagnosticsModule;
   w.__guide = guideModule;
   w.__forms = formsModule;
+  w.__search = { createSearchExtras: (app, shown) => searchModule.createSearchExtras({ ...app, win: w }, shown) };
+  w.__searchLoad = () => Promise.resolve(searchReady).then(() => w.__search);
   w.__data = { createDataTools: app => dataModule.createDataTools(Object.create(app, { win: { value: w } })) }; // keeps app's state getter/setter live
   w.__bridge = { createBridge: win => createBridge(win, { pingTimeout: 40 }) };
   const source = (await readFile(new URL('../public/app.js', import.meta.url), 'utf8'))
@@ -60,7 +63,8 @@ async function boot(savedState, { bridge, idb, now, fetch, before, userAgent, in
     .replace("import('./diagnostics.js')", 'Promise.resolve(window.__diagnostics)')
     .replace("import('./data.js')", 'Promise.resolve(window.__data)')
     .replace("import('./guide.js')", 'Promise.resolve(window.__guide)')
-    .replace("import('./forms.js')", 'Promise.resolve(window.__forms)');
+    .replace("import('./forms.js')", 'Promise.resolve(window.__forms)')
+    .replace("import('./search.js')", 'window.__searchLoad()');
   w.eval(await readFile(new URL('../public/account.js', import.meta.url), 'utf8')); // a classic script right after the header
   w.eval(source);
   const q = selector => w.document.querySelector(selector);
@@ -405,7 +409,9 @@ test('live search renders real cards and hides sponsored results by default', as
   app.submit('#search-form');
   await app.until(() => app.cards().length, 'cards');
   assert.equal(app.w.location.hash, '#/search?q=lamp');
-  assert.deepEqual(app.requests.filter(r => r.type === 'search'), [{ type: 'search', payload: { q: 'lamp', page: 1, sort: '' } }]);
+  // The search itself, then a quiet low-priority preload of page 2.
+  await app.until(() => app.requests.length === 2, 'next page preload');
+  assert.deepEqual(app.requests.filter(r => r.type === 'search'), [{ type: 'search', payload: { q: 'lamp', page: 1, sort: '' } }, { type: 'search', payload: { q: 'lamp', page: 2, sort: '', priority: 'low' } }]);
   assert.equal(app.cards().length, 2);
   const [first, second] = app.cards();
   const img = first.querySelector('img');
@@ -453,14 +459,18 @@ test('a slow search shows a skeleton grid first, and repeated visits come from t
   assert.equal(app.requests.filter(r => r.type === 'search').length, 1);
 });
 
-test('sort and pagination update the hash and refetch from Amazon', async t => {
+test('sort and pagination update the hash; each page preloads the next, so Next shows it at once', async t => {
   const app = await boot(null, { bridge: { search: async ({ q, page, sort }) => results([item(page, { title: `Page ${page} ${sort || 'featured'}` })], { q, page, sort, hasNext: page < 3 }) } });
   t.after(() => app.dom.window.close());
   await app.navigate('/search?q=lamp');
   await app.until(() => app.cards().length, 'first page');
   assert.deepEqual(app.qa('#sort option').map(o => o.value), ['', 'price-asc-rank', 'price-desc-rank', 'review-rank', 'date-desc-rank']);
+  await app.until(() => app.requests.length === 2, 'page 2 preload');
+  await wait(15);
   app.click('a[rel="next"]');
-  await app.until(() => /Page 2 featured/.test(app.q('.product-title')?.textContent ?? ''), 'page 2');
+  await wait(15);
+  assert.match(app.q('.product-title').textContent, /Page 2 featured/, 'the preloaded page paints without asking Amazon again');
+  assert.equal(app.qa('.skeleton').length, 0);
   assert.equal(app.w.location.hash, '#/search?q=lamp&page=2');
   app.q('#sort').value = 'price-asc-rank';
   app.q('#sort').dispatchEvent(new app.w.Event('change', { bubbles: true }));
@@ -471,9 +481,152 @@ test('sort and pagination update the hash and refetch from Amazon', async t => {
   await app.until(() => /Page 2 price-asc-rank/.test(app.q('.product-title')?.textContent ?? ''), 'sorted page 2');
   assert.equal(app.w.location.hash, '#/search?q=lamp&page=2&sort=price-asc-rank');
   assert.ok(app.q('a[rel="prev"]'));
+  await wait(30);
+  // Page 3 is preloaded from page 2; Amazon says there is no page 4, so nothing more is asked.
   assert.deepEqual(app.requests.map(r => r.payload), [
-    { q: 'lamp', page: 1, sort: '' }, { q: 'lamp', page: 2, sort: '' }, { q: 'lamp', page: 1, sort: 'price-asc-rank' }, { q: 'lamp', page: 2, sort: 'price-asc-rank' },
+    { q: 'lamp', page: 1, sort: '' }, { q: 'lamp', page: 2, sort: '', priority: 'low' }, { q: 'lamp', page: 3, sort: '', priority: 'low' },
+    { q: 'lamp', page: 1, sort: 'price-asc-rank' }, { q: 'lamp', page: 2, sort: 'price-asc-rank', priority: 'low' }, { q: 'lamp', page: 3, sort: 'price-asc-rank', priority: 'low' },
   ]);
+});
+
+test('Next waits for a preload still on its way instead of asking twice, and asks normally if Amazon was busy', async t => {
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  let busy = false;
+  const app = await boot(null, { bridge: { search: async ({ q, page, priority }) => {
+    if (priority === 'low' && busy) throw 'busy';
+    if (priority === 'low') await gate;
+    return results([item(page, { title: `Page ${page}` })], { q, page, hasNext: true });
+  } } });
+  t.after(() => app.dom.window.close());
+  await app.navigate('/search?q=lamp');
+  await app.until(() => app.requests.length === 2, 'page 2 preload starts');
+  app.click('a[rel="next"]');
+  await wait(20);
+  assert.equal(app.qa('.skeleton').length, 8, 'still loading');
+  release();
+  await app.until(() => /Page 2/.test(app.q('.product-title')?.textContent ?? ''), 'page 2 from the preload');
+  assert.equal(app.requests.filter(r => r.payload.page === 2).length, 1, 'page 2 was asked for once');
+  // Amazon was busy for the page 3 preload, so the visit asks normally.
+  await app.until(() => app.requests.some(r => r.payload.page === 3), 'page 3 preload');
+  busy = true;
+  await app.navigate('/search?q=other');
+  await app.until(() => app.requests.some(r => r.payload.q === 'other' && r.payload.priority === 'low'), 'busy preload');
+  await wait(20);
+  app.click('a[rel="next"]');
+  await app.until(() => /Page 2/.test(app.q('.product-title')?.textContent ?? ''), 'page 2 asked normally');
+  assert.deepEqual(app.requests.filter(r => r.payload.q === 'other').map(r => r.payload), [{ q: 'other', page: 1, sort: '' }, { q: 'other', page: 2, sort: '', priority: 'low' }, { q: 'other', page: 2, sort: '' }, { q: 'other', page: 3, sort: '', priority: 'low' }]);
+});
+
+test('no preload when the browser asks to save data', async t => {
+  const app = await boot(null, { bridge: { search: async ({ q, page }) => results([item(page)], { q, page, hasNext: true }) }, before: w => Object.defineProperty(w.navigator, 'connection', { value: { saveData: true } }) });
+  t.after(() => app.dom.window.close());
+  await app.navigate('/search?q=lamp');
+  await app.until(() => app.cards().length, 'results');
+  await wait(40);
+  assert.deepEqual(app.requests.map(r => r.payload), [{ q: 'lamp', page: 1, sort: '' }]);
+});
+
+const filterDto = rh => {
+  const on = term => rh.split(',').includes(term);
+  const toggle = term => (on(term) ? rh.split(',').filter(t => t !== term) : [...rh.split(','), term]).filter(Boolean).join(',');
+  return [
+    { title: 'Popular Shopping Ideas', key: '', multi: false, clear: null, options: [{ label: 'Desk', selected: false, rh: '', q: 'desk lamp' }] },
+    { title: 'Brands', key: 'p_123', multi: true, clear: rh.split(',').filter(t => !t.startsWith('p_123:')).join(','), options: [
+      { label: 'Anker', selected: on('p_123:1'), rh: toggle('p_123:1') },
+      ...Array.from({ length: 10 }, (_, i) => ({ label: `Brand <${i + 2}>`, selected: false, rh: toggle(`p_123:${i + 2}`) })),
+    ] },
+    { title: 'Customer Reviews', key: 'p_72', multi: false, clear: null, options: [{ label: '4 Stars & Up', selected: on('p_72:9'), rh: toggle('p_72:9') }] },
+    { title: 'Price', key: 'p_36', multi: false, clear: null, options: [{ label: 'Up to $10', selected: on('p_36:-1000'), rh: toggle('p_36:-1000') }] },
+    { title: 'Size', key: 'p_n_size', multi: false, clear: null, options: ['7', '8', '9.5'].map(n => ({ label: n, selected: false, rh: toggle(`p_n_size:${n}`) })) },
+  ];
+};
+
+test('Amazon\'s own filters appear beside the results and re-ask Amazon with its refinement string', async t => {
+  const app = await boot(null, { bridge: { search: async ({ q, page, sort, rh = '' }) => ({ ...results([item(1, { title: `Filtered by ${rh || 'nothing'}` })], { q, page, sort }), rh, filters: filterDto(rh) }) } });
+  t.after(() => app.dom.window.close());
+  await app.navigate('/search?q=lamp');
+  await app.until(() => app.q('#filters'), 'filters');
+  const sections = app.qa('#filters details.filter');
+  assert.deepEqual(sections.map(d => d.querySelector('summary').textContent), ['Popular Shopping Ideas', 'Brands', 'Customer Reviews', 'Price', 'Size']);
+  assert.ok(sections.every(d => d.open), 'the first sections start open');
+  // Long lists fold after 8, with the rest one click away; labels are text, never markup.
+  assert.equal(sections[1].querySelectorAll(':scope > ul .filter-option').length, 8);
+  assert.equal(sections[1].querySelector('.filter-more summary .more').textContent, 'See 3 more');
+  assert.equal(sections[1].querySelector('.filter-more summary .less').textContent, 'See less'); // the summary stays, so focus does too
+  assert.equal(app.q('#filters .filter-more .filter-option').textContent, 'Brand <9>');
+  assert.ok(app.q('#filters .filter-option.check'), 'multi-select sections show checkboxes');
+  assert.ok(app.q('#filters .filter-list.compact'), 'short labels such as sizes form a grid');
+  assert.equal(app.q('#filters a[href*="desk"]').getAttribute('href'), '#/search?q=desk+lamp', 'a shopping idea searches its own words');
+  assert.equal(app.q('.applied'), null);
+  assert.equal(app.q('#filters .filters-head a'), null, 'nothing to clear yet');
+
+  app.click('#filters .filter-option[href$="rh=p_123%3A1"]');
+  await app.until(() => /Filtered by p_123:1$/.test(app.q('.product-title')?.textContent ?? ''), 'filtered results');
+  assert.equal(app.w.location.hash, '#/search?q=lamp&rh=p_123%3A1');
+  assert.deepEqual(app.requests.find(r => r.payload.rh).payload, { q: 'lamp', page: 1, sort: '', rh: 'p_123:1' });
+  assert.equal(app.q('#filters .filter-option[aria-current="true"]').textContent, 'Anker');
+  assert.equal(app.q('.filters-toggle').textContent.trim(), 'Filters (1)');
+  const chip = app.q('.applied .chip');
+  assert.equal(chip.textContent, 'Anker');
+  assert.equal(chip.getAttribute('aria-label'), 'Remove filter Brands: Anker');
+  assert.equal(chip.getAttribute('href'), '#/search?q=lamp');
+  assert.equal(app.q('#filters .filter-clear').getAttribute('href'), '#/search?q=lamp', 'a section with a choice offers Clear');
+  assert.equal(new URL(app.q('.search-tools a[target="_blank"]').href).searchParams.get('rh'), 'p_123:1', 'Open on Amazon keeps the filters');
+  assert.equal(app.q('a[rel="next"]'), null);
+
+  // Sorting keeps the filters; a custom price range adds Amazon's p_36 refinement in cents.
+  app.q('#sort').value = 'price-asc-rank';
+  app.q('#sort').dispatchEvent(new app.w.Event('change', { bubbles: true }));
+  await app.until(() => app.w.location.hash === '#/search?q=lamp&sort=price-asc-rank&rh=p_123%3A1', 'sorted with filters');
+  await app.until(() => app.q('#price-form'), 'price form');
+  app.q('#price-form [name="min"]').value = '40';
+  app.q('#price-form [name="max"]').value = '12.5';
+  app.submit('#price-form');
+  await app.until(() => /p_36/.test(app.w.location.hash), 'price filter');
+  assert.equal(app.w.location.hash, '#/search?q=lamp&sort=price-asc-rank&rh=p_123%3A1%2Cp_36%3A1250-4000');
+  await app.until(() => app.qa('.applied .chip').length === 2, 'price chip');
+  assert.deepEqual(app.qa('.applied .chip').map(c => c.textContent), ['Anker', '$12.50 – $40']);
+  assert.equal(app.q('#price-form [name="min"]').value, '12.5');
+  assert.equal(app.q('.applied .chip:nth-child(2)').getAttribute('href'), '#/search?q=lamp&sort=price-asc-rank&rh=p_123%3A1');
+  app.click('.applied .text-button');
+  await app.until(() => app.w.location.hash === '#/search?q=lamp&sort=price-asc-rank', 'clear all');
+  await app.until(() => /Filtered by nothing/.test(app.q('.product-title')?.textContent ?? ''), 'unfiltered');
+
+  // The Filters button opens and closes the panel on narrow screens.
+  const toggle = app.q('.filters-toggle');
+  assert.equal(toggle.getAttribute('aria-expanded'), 'false');
+  toggle.click();
+  assert.equal(toggle.getAttribute('aria-expanded'), 'true');
+  assert.ok(app.q('.search-layout').classList.contains('filters-open'));
+  toggle.click();
+  assert.ok(!app.q('.search-layout').classList.contains('filters-open'));
+});
+
+test('a filtered link with an older Bare Bridge says the results are not filtered', async t => {
+  const app = await boot(null, { bridge: { search: async ({ q, page }) => results([item(1)], { q, page }) } });
+  t.after(() => app.dom.window.close());
+  await app.navigate('/search?q=lamp&rh=p_123%3A1');
+  await app.until(() => app.cards().length, 'results');
+  assert.match(app.q('.status').textContent, /aren’t filtered\. Update Bare Bridge/);
+  assert.equal(app.q('.status a').getAttribute('href'), '#/search?q=lamp');
+  assert.equal(app.q('#filters'), null);
+});
+
+test('when search.js finishes loading after results paint, filters appear and the next page still preloads', async t => {
+  let release;
+  const searchReady = new Promise(resolve => { release = resolve; });
+  const app = await boot(null, { searchReady, bridge: { search: async ({ q, page, sort, rh = '' }) => ({ ...results([item(page)], { q, page, sort, hasNext: page < 2 }), rh, filters: filterDto(rh) }) } });
+  t.after(() => app.dom.window.close());
+  await app.navigate('/search?q=lamp');
+  await app.until(() => app.cards().length, 'results painted before search.js');
+  assert.equal(app.q('#filters'), null);
+  assert.equal(app.requests.length, 1);
+  release();
+  await app.until(() => app.q('#filters'), 'filters painted once search.js loads');
+  await app.until(() => app.requests.length === 2, 'next page preloads once search.js loads');
+  assert.equal(app.requests[1].payload.page, 2);
+  assert.equal(app.requests[1].payload.priority, 'low');
 });
 
 test('autocomplete is an accessible combobox with keyboard selection', async t => {
