@@ -197,7 +197,7 @@ export function createSyncPanel({ app, win, commit, maxText }) {
     const picture = savedPicture(), { text, next, on } = summary();
     const layout = `in:${next}:${on}:${picture}`;
     if (menu().dataset.layout === layout && !menu().hidden) { $('#account-sync').textContent = text; return; }
-    showMenu(`<div class="account-head"><span class="avatar"><svg class="icon" aria-hidden="true"><use href="./icons.svg#user"/></svg>${picture ? `<img src="${esc(picture)}" alt="" referrerpolicy="no-referrer">` : ''}</span><div><strong>Signed in with Google</strong><p class="muted" id="account-sync" role="status">${esc(text)}</p></div></div>
+    showMenu(`<div class="account-head"><span class="avatar"><svg class="icon" aria-hidden="true"><use href="#i-user"/></svg>${picture ? `<img src="${esc(picture)}" alt="" referrerpolicy="no-referrer">` : ''}</span><div><strong>Signed in with Google</strong><p class="muted" id="account-sync" role="status">${esc(text)}</p></div></div>
       <div class="account-actions">${next}</div>
       <div class="account-links"><button class="menu-item" data-action="data:account-settings">Account settings</button><button class="menu-item sign-out" data-action="data:${on ? 'sync-signout' : 'account-signout'}">Sign out</button></div>`, layout);
   }

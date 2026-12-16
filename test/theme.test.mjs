@@ -7,16 +7,15 @@ const html = await readFile(new URL('../public/index.html', import.meta.url), 'u
 const source = await readFile(new URL('../public/theme.js', import.meta.url), 'utf8');
 const key = 'bare-theme-v1';
 
-function boot(t, { saved, dark = false, unavailableStorage = false } = {}) {
-  const dom = new JSDOM(html, { url: 'https://example.test/amazon-debloated/', runScripts: 'outside-only' });
+function boot(t, { saved, dark = false, unavailableStorage = false, url = 'https://example.test/amazon-debloated/', shopping = '{"cart":[{"id":"B012345678","quantity":2}]}' } = {}) {
+  const dom = new JSDOM(html, { url, runScripts: 'outside-only' });
   t.after(() => dom.window.close());
   const w = dom.window;
   let onSystemChange;
   const media = { matches: dark, addEventListener: (name, callback) => { if (name === 'change') onSystemChange = callback; } };
   w.matchMedia = () => media;
   if (saved !== undefined) w.localStorage.setItem(key, saved);
-  const shopping = '{"cart":[{"id":"B012345678","quantity":2}]}';
-  w.localStorage.setItem('bare-shopping-v1', shopping);
+  if (shopping !== null) w.localStorage.setItem('bare-shopping-v1', shopping);
   if (unavailableStorage) Object.defineProperty(w, 'localStorage', { get() { throw new Error('Storage denied'); } });
   w.eval(source);
   const initialTheme = w.document.documentElement.dataset.theme;
@@ -79,4 +78,21 @@ test('invalid saved values and unavailable storage leave theme controls usable',
   assert.equal(app.theme(), 'light');
   assert.doesNotThrow(() => app.choose('ocean'));
   assert.equal(app.theme(), 'ocean');
+});
+
+test('image preconnect runs only when Amazon photos may show, never on privacy or utility pages', t => {
+  const withPhoto = '{"products":[{"id":"B012345678","image":"71k0d1eTetL"}]}';
+  const preconnect = app => app.w.document.head.querySelector('link[rel="preconnect"]')?.href ?? null;
+  assert.equal(preconnect(boot(t)), null);
+  assert.equal(preconnect(boot(t, { shopping: withPhoto })), 'https://m.media-amazon.com/');
+  assert.equal(preconnect(boot(t, { url: 'https://example.test/#/search?q=lamp' })), 'https://m.media-amazon.com/');
+  assert.equal(preconnect(boot(t, { url: 'https://example.test/#/product/B012345678' })), 'https://m.media-amazon.com/');
+  for (const url of [
+    'https://example.test/privacy.html',
+    'https://example.test/privacy',
+    'https://example.test/#/settings',
+    'https://example.test/#/diagnostics',
+  ]) {
+    assert.equal(preconnect(boot(t, { url, shopping: withPhoto })), null, url);
+  }
 });

@@ -16,6 +16,16 @@
 
   // Apply in the head so returning visitors see their saved colors immediately.
   apply();
+
+  // Pictures come from Amazon's image server. When some are about to show, open that connection now, while the app's
+  // scripts download, instead of after the first render. Nothing is sent: a preconnect carries no URL, cookie or referrer.
+  try {
+    const hash = location.hash;
+    if (!/\/privacy(\.html)?$/i.test(location.pathname) && !/^#\/(settings|diagnostics)\b/.test(hash)
+      && (/^#\/(search|product)/.test(hash) || localStorage.getItem('bare-shopping-v1')?.includes('"image":"'))) {
+      document.head.append(Object.assign(document.createElement('link'), { rel: 'preconnect', href: 'https://m.media-amazon.com' }));
+    }
+  } catch { /* storage unavailable: images connect when they load */ }
   document.addEventListener('DOMContentLoaded', () => {
     apply();
     document.getElementById('theme')?.addEventListener('change', event => {

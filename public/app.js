@@ -1,13 +1,12 @@
-import { STORAGE_KEY, MAX_ITEMS, MAX_QUANTITY, MAX_PRODUCTS, emptyState, normalizeState, isAsin, parseAsin, amazonProductUrl, amazonSearchUrl, cartSummary, filterProducts, imageUrl, snapshot, shell, cleanSearch, cleanProduct, cleanSuggestions, createCache, parseRoute, searchParams, searchHash, SORTS } from './core.js';
+import { STORAGE_KEY, MAX_ITEMS, MAX_QUANTITY, MAX_PRODUCTS, emptyState, normalizeState, isAsin, amazonProductUrl, amazonSearchUrl, cartSummary, filterProducts, imageUrl, snapshot, shell, cleanSearch, cleanProduct, cleanSuggestions, createCache, parseRoute, searchParams, searchHash, SORTS } from './core.js';
 import { createBridge } from './bridge.js';
 import { createStore, FRESH_MS } from './cache.js';
-import { diagnosticsHtml } from './diagnostics.js';
 
 const $ = selector => document.querySelector(selector);
 const main = $('#main');
 const dialog = $('#dialog');
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const icon = name => `<svg class="icon" aria-hidden="true"><use href="./icons.svg#${name}"/></svg>`;
+const icon = name => `<svg class="icon" aria-hidden="true"><use href="#i-${name}"/></svg>`; // symbols: index.html
 const money = value => new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(value);
 const compact = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 });
 const AMAZON_HOME = 'https://www.amazon.com/';
@@ -40,6 +39,8 @@ let backHref = '#/';
 let currentProduct = null;
 let suggest = { items: [], active: -1, seq: 0, timer: 0 };
 let syncTimer;
+let painted = {};
+let dialogSeq = 0;
 const rawBridge = createBridge(window);
 const bridgeLog = []; // in memory only: type, duration and result; never queries or ASINs
 const bridge = { available: rawBridge.available, async request(type, payload, options) {
@@ -98,11 +99,11 @@ function updateNav() {
 }
 
 // ---- Shared pieces ----
-function thumb(image, kind = 'card') {
+function thumb(image, kind = 'card', eager = false) {
   const src = imageUrl(image, kind);
   if (!src) return '<svg class="thumb" aria-hidden="true" viewBox="0 0 300 230"><use href="./products.svg#package"/></svg>';
   const size = { card: 320, detail: 600, thumb: 100 }[kind];
-  return `<img class="thumb" src="${src}"${kind === 'card' ? ` srcset="${src} 1x, ${imageUrl(image, 'card2x')} 2x"` : ''} width="${size}" height="${size}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">`;
+  return `<img class="thumb" src="${src}"${kind === 'card' ? ` srcset="${src} 1x, ${imageUrl(image, 'card2x')} 2x"` : ''} width="${size}" height="${size}" alt=""${eager ? '' : ' loading="lazy"'} decoding="async" referrerpolicy="no-referrer">`;
 }
 const artClass = image => imageUrl(image) ? 'product-art photo' : 'product-art';
 
@@ -118,18 +119,28 @@ function ratingHtml(p) {
   return `<p class="rating" aria-label="${p.rating} out of 5 stars${p.reviews ? `, ${p.reviews} reviews` : ''}"><span class="stars" aria-hidden="true">${'★'.repeat(filled)}${'☆'.repeat(5 - filled)}</span> <span aria-hidden="true">${p.rating}${reviews}</span></p>`;
 }
 
-function card(p, listId) {
+function card(p, { listId, mine = false } = {}, i = 9) { // the first row loads photos at once
   const image = p.image ?? p.images?.[0] ?? null;
+  const remove = listId
+    ? `<button class="menu-item" role="menuitem" data-action="remove-list-item" data-list="${listId}" data-id="${p.id}">Remove from list</button>`
+    : mine ? `<button class="menu-item" role="menuitem" data-action="delete-product" data-id="${p.id}">Remove from your products</button>` : '';
+  const menu = remove ? `<div class="card-menu"><button class="card-more" data-action="card-menu" aria-haspopup="menu" aria-expanded="false" aria-label="More options for ${esc(p.title)}">${icon('more')}</button><div class="card-menu-list" role="menu">${remove}</div></div>` : '';
   return `<article class="product">
-    <a class="${artClass(image)}" href="#/product/${p.id}" aria-label="View ${esc(p.title)}">${thumb(image)}</a>
+    <a class="${artClass(image)}" href="#/product/${p.id}" aria-label="View ${esc(p.title)}">${thumb(image, 'card', i < 4)}</a>
     ${p.badge ? `<span class="badge">${esc(p.badge)}</span>` : ''}
     <button class="icon-button save ${saved(p.id) ? 'saved' : ''}" data-action="save" data-id="${p.id}" aria-label="Save ${esc(p.title)} to a list">${icon('bookmark')}</button>
-    ${p.brand ? `<p class="product-brand">${esc(p.brand)}</p>` : '<p class="product-brand">&nbsp;</p>'}
-    <a class="product-title" href="#/product/${p.id}">${esc(p.title)}</a>
+    <div class="product-meta"><p class="product-brand">${p.brand ? esc(p.brand) : '&nbsp;'}</p>${menu}</div>
+    <a class="product-title" href="#/product/${p.id}" title="${esc(p.title)}">${esc(p.title)}</a>
     ${ratingHtml(p)}
-    <div class="product-bottom">${priceHtml(p, p.note !== undefined && p.price != null ? 'Price when saved' : '')}<button class="add-cart" data-action="add-cart" data-id="${p.id}" aria-label="Add ${esc(p.title)} to cart">${icon('plus')} Add to cart</button></div>
-    ${listId ? `<button class="text-button remove-from-list" data-action="remove-list-item" data-list="${listId}" data-id="${p.id}">Remove from list</button>` : ''}
+    <div class="product-bottom">${priceHtml(p, p.note !== undefined && p.price != null ? 'Price when saved' : '&nbsp;')}<button class="add-cart" data-action="add-cart" data-id="${p.id}" aria-label="Add ${esc(p.title)} to cart">${icon('plus')} Add to cart</button></div>
   </article>`;
+}
+
+// Blocks of 12 cards (whole rows at 4, 3 or 2 columns): the browser skips off-screen blocks.
+const blocks = cards => cards.map((c, i) => i % 12 ? c : `${i ? '</div>' : ''}<div class="grid">${c}`).join('') + (cards.length ? '</div>' : '');
+
+function closeCardMenus(except) {
+  main.querySelectorAll('.card-more[aria-expanded="true"]').forEach(b => b !== except && b.setAttribute('aria-expanded', 'false'));
 }
 
 function empty(title, text, actions = '', symbol = 'search') {
@@ -163,12 +174,14 @@ function renderHome() {
   </section>
   <div id="home-notice"></div>
   <section aria-labelledby="catalog-title"><div class="catalog-head"><div class="catalog-heading"><h2 id="catalog-title">Your products</h2><span id="result-count" role="status" aria-live="polite"></span></div><div class="catalog-tools"><button class="button secondary" data-action="import">${icon('plus')} Add product</button><button class="button secondary danger" data-action="delete-all" ${state.products.length ? '' : 'disabled'}>Delete all items</button></div></div>
-  <div id="products" class="grid"></div></section>
+  <div id="products" class="blocks"></div></section>
   <p class="end-note">${icon('check')} No ads. No rabbit holes. Just what you came for.</p>`;
   renderResults();
 }
 
 function renderResults() {
+  const grid = $('#products');
+  if (!grid) return; // the bridge can answer after the hash became "/" but before the home page is drawn
   const hint = $('#search-hint');
   if (hint) hint.innerHTML = hintHtml();
   const notice = $('#home-notice');
@@ -177,9 +190,11 @@ function renderResults() {
   $('#result-count').textContent = state.products.length ? `${products.length} ${products.length === 1 ? 'product' : 'products'}` : '';
   $('#catalog-title').textContent = filters.query ? `Results for “${filters.query}”` : 'Your products';
   const search = bridgeState === 'yes' ? '' : external(filters.query.trim() ? amazonSearchUrl(filters.query) : AMAZON_HOME, 'Search on Amazon');
-  $('#products').innerHTML = products.length ? products.map(p => card(p)).join('') : state.products.length
+  const html = products.length ? blocks(products.map((p, i) => card(p, { mine: true }, i))) : state.products.length
     ? empty('Nothing saved matches that.', 'Try another word, or look on Amazon and add the product link here.', `<button class="button" data-action="import">${icon('plus')} Add a product link</button>${search}`)
     : empty('Start with one good find.', bridgeState === 'yes' ? 'Search Amazon above, then add to cart or save what you like. It stays on this device.' : 'Search Amazon, copy the product link, and add it here. Install Bare Bridge to search Amazon live.', `<button class="button" data-action="import">${icon('plus')} Add a product link</button>${bridgeState === 'yes' ? '' : `${search}<button class="button secondary" data-action="setup">Set up live search</button>`}`, 'bag');
+  // An unchanged grid (the bridge answer often is) stays, with any open ⋯ menu.
+  if (grid !== painted.grid || html !== painted.html) { grid.innerHTML = html; painted = { grid, html }; }
 }
 
 // ---- Search ----
@@ -253,7 +268,7 @@ function paintResults(result, q, page, sort) {
   const link = p => `${searchHash(q, p, sort)}`;
   body.innerHTML = `<div class="search-tools"><h1 class="results-title">Results for “${esc(q)}”</h1><span id="result-count" role="status" aria-live="polite">${items.length} ${items.length === 1 ? 'result' : 'results'} · page ${page}</span>
     <div class="catalog-tools">${sponsored ? `<button class="text-button" data-action="toggle-sponsored" aria-pressed="${showSponsored}">${showSponsored ? 'Hide' : 'Show'} ${sponsored} sponsored</button>` : ''}<label class="sr-only" for="sort">Sort results</label><select id="sort">${SORTS.map(([value, label]) => `<option value="${value}" ${value === sort ? 'selected' : ''}>${esc(label)}</option>`).join('')}</select>${external(amazonSearchUrl(q), 'Open on Amazon', 'text-button')}</div></div>
-    <div class="grid">${items.length ? items.map(p => card(p)).join('') : empty('Nothing to show here.', 'Try different words, or open this search on Amazon.', external(amazonSearchUrl(q), 'Open on Amazon', 'button secondary'))}</div>
+    <div class="grid">${items.length ? items.map((p, i) => card(p, {}, i)).join('') : empty('Nothing to show here.', 'Try different words, or open this search on Amazon.', external(amazonSearchUrl(q), 'Open on Amazon', 'button secondary'))}</div>
     ${page > 1 || result.hasNext ? `<nav class="pager" aria-label="Pages">${page > 1 ? `<a class="button secondary" href="${link(page - 1)}" rel="prev">← Previous</a>` : '<span></span>'}<span class="muted">Page ${page}</span>${result.hasNext ? `<a class="button secondary" href="${link(page + 1)}" rel="next">Next →</a>` : '<span></span>'}</nav>` : ''}`;
 }
 
@@ -315,7 +330,7 @@ function renderLists() {
 
 function renderList(list) {
   main.innerHTML = `<a class="back" href="#/lists">← All lists</a><div class="page-head"><div><h1>${esc(list.name)}</h1><p>${list.items.length} products · Saved on this device</p></div><div class="catalog-tools"><button class="button secondary" data-action="rename-list" data-id="${list.id}">Rename</button><button class="text-button muted" data-action="delete-list" data-id="${list.id}">Delete list</button></div></div>
-    <div class="grid">${list.items.length ? list.items.map(productById).filter(Boolean).map(p => card(p, list.id)).join('') : empty('Good things go here.', 'Use the bookmark on any product to save it to this list.', '<a class="button" href="#/">Browse products</a>', 'bookmark')}</div>`;
+    <div class="blocks">${list.items.length ? blocks(list.items.map(productById).filter(Boolean).map((p, i) => card(p, { listId: list.id }, i))) : empty('Good things go here.', 'Use the bookmark on any product to save it to this list.', '<a class="button" href="#/">Browse products</a>', 'bookmark')}</div>`;
 }
 
 // ---- Product ----
@@ -507,7 +522,10 @@ async function transferToAmazon() {
 
 // ---- Help dialogs live in guide.js, loaded on first use ----
 const LOAD_FAILED = 'Couldn’t load this part of Bare. Check your connection and try again.';
-const guide = name => import('./guide.js').then(m => openDialog(...m[name](icon, navigator.userAgent)), () => toast(LOAD_FAILED));
+const guide = name => {
+  const hash = location.hash, dseq = dialogSeq;
+  return import('./guide.js').then(m => { if (hash === location.hash && dseq === dialogSeq) openDialog(...m[name](icon, navigator.userAgent)); }, () => toast(LOAD_FAILED));
+};
 const showSetup = () => guide('setup');
 
 // ---- Your data, backups and cart links live in data.js, loaded on first use (actions named "data:…") ----
@@ -521,14 +539,31 @@ function withData(run) {
   return dataLoad.then(tools => tools && run(tools));
 }
 
+// ---- The product and list name forms live in forms.js, loaded on first use ----
+let forms, formSeq = 0;
+function withForm(run) {
+  if (forms) return run(forms);
+  const hash = location.hash, dseq = dialogSeq, fseq = ++formSeq;
+  void import('./forms.js').then(m => {
+    forms ??= m.createForms({
+      get state() { return state; }, get storageProblem() { return storageProblem; },
+      savedProduct, lookup, ensureSaved, persist, openDialog, dialog, render, route, toast, esc, icon, location,
+    });
+    if (hash === location.hash && dseq === dialogSeq && fseq === formSeq) run(forms);
+  }, () => toast(LOAD_FAILED));
+}
+
 // ---- Diagnostics (#/diagnostics): local only, and free of queries and ASINs ----
 async function renderDiagnostics(id) {
-  const [ping, entries, estimate] = await Promise.all([
+  const [mod, ping, entries, estimate] = await Promise.all([
+    import('./diagnostics.js').catch(() => null),
     rawBridge.request('ping', {}, { timeout: 1500 }).catch(() => null),
     store.count(),
     Promise.resolve(navigator.storage?.estimate?.()).catch(() => null),
   ]);
-  if (id === renderId) main.innerHTML = diagnosticsHtml({ ping, entries, estimate, persistent: store.persistent, log: bridgeLog }, esc);
+  if (id !== renderId) return;
+  if (!mod) { main.innerHTML = empty('Couldn’t load diagnostics.', 'Check your connection and try again.', '<button class="button" data-action="retry">Try again</button>'); return toast(LOAD_FAILED); }
+  main.innerHTML = mod.diagnosticsHtml({ ping, entries, estimate, persistent: store.persistent, log: bridgeLog }, esc);
 }
 
 async function clearCache() {
@@ -548,6 +583,7 @@ function render({ focus = false } = {}) {
   const q = searchParams(route().params).q;
   document.title = `${path === '/cart' ? 'Your cart' : path === '/diagnostics' ? 'Diagnostics' : path === '/lists' ? 'Your lists' : path === '/search' && q ? `${q} — search` : list?.name || 'Amazon, simplified'} — Bare`;
   if (path === '/search') { backHref = location.hash; }
+  if (path !== '/') painted = {};
   if (path === '/') renderHome();
   else if (path === '/search') renderSearch(id);
   else if (path === '/lists') renderLists();
@@ -562,18 +598,11 @@ function render({ focus = false } = {}) {
 }
 
 function openDialog(title, body) {
+  dialogSeq++;
   dialog.innerHTML = `<div class="dialog-head"><h2 id="dialog-title">${esc(title)}</h2><button class="icon-button" data-action="close-dialog" aria-label="Close dialog">${icon('close')}</button></div>${body}`;
   if (!dialog.open) dialog.showModal();
   const field = dialog.querySelector('input:not([readonly])');
   if (field) field.focus();
-}
-
-function importDialog(product) {
-  openDialog(product ? 'Edit your product' : 'A good find? Keep it.', `<p>Paste an Amazon US product link or ASIN. Add a name to make it easy to find later. Details stay on this device.</p><form id="import-form" data-edit="${product?.id || ''}"><label>Amazon link or ASIN<input name="link" required maxlength="2000" placeholder="https://www.amazon.com/dp/…" value="${product?.id || ''}" ${product ? 'readonly' : ''}><small>Short links like a.co need to be opened first.</small></label><label>Product name <span class="muted">(optional)</span><input name="title" maxlength="180" placeholder="e.g. The headphones I’ve been looking for" value="${esc(product?.title || '')}"></label><label>Reference price in USD <span class="muted">(optional)</span><input name="price" type="number" inputmode="decimal" min="0" max="1000000" step="0.01" placeholder="0.00" value="${product?.price ?? ''}"></label><label>A note for later <span class="muted">(optional)</span><textarea name="note" maxlength="500" placeholder="Color, size, or why you liked it…">${esc(product?.note || '')}</textarea></label><p class="form-error" role="alert" id="form-error"></p><div class="form-actions"><button class="button secondary" type="button" data-action="close-dialog">Cancel</button><button class="button" type="submit">${product ? 'Save changes' : 'Add product'} ${icon('arrow')}</button></div></form>`);
-}
-
-function listDialog(list, productId = '') {
-  openDialog(list ? 'Rename your list' : 'Make a little space.', `<form id="list-form" data-id="${list?.id || ''}" data-product="${productId}"><label>List name<input name="name" required maxlength="60" placeholder="e.g. A better desk" value="${esc(list?.name || '')}"></label><p class="form-error" role="alert" id="form-error"></p><div class="form-actions"><button class="button secondary" type="button" data-action="close-dialog">Cancel</button><button class="button" type="submit">${list ? 'Save name' : 'Create list'}</button></div></form>`);
 }
 
 function saveDialog(id) {
@@ -600,10 +629,16 @@ document.addEventListener('click', event => {
   const option = event.target.closest('#suggest-list [role="option"]');
   if (option) return chooseSuggestion(Number(option.dataset.index));
   const button = event.target.closest('[data-action]');
+  closeCardMenus(button);
   if (!button || button.disabled) return;
   const { action, id, list: listId } = button.dataset;
+  if (action === 'card-menu') {
+    const open = button.getAttribute('aria-expanded') !== 'true';
+    button.setAttribute('aria-expanded', open);
+    if (open) button.nextElementSibling.firstElementChild?.focus();
+  }
   if (action === 'close-dialog') dialog.close();
-  if (action === 'import') importDialog();
+  if (action === 'import') withForm(f => f.product());
   if (action === 'setup') showSetup();
   if (action === 'retry') render();
   if (action === 'toggle-sponsored' && lastResults) { showSponsored = !showSponsored; paintResults(...lastResults); $('[data-action="toggle-sponsored"]')?.focus(); }
@@ -612,7 +647,7 @@ document.addEventListener('click', event => {
     const big = $('#gallery-main img');
     if (image && big) { big.src = imageUrl(image, 'detail'); main.querySelectorAll('.thumb-btn').forEach(b => b.setAttribute('aria-pressed', String(b === button))); }
   }
-  if (action === 'edit-product') importDialog(productById(id));
+  if (action === 'edit-product') withForm(f => { const p = productById(id); if (p) f.product(p); });
   if (action.startsWith('data:')) void withData(d => d.act(action));
   if (action === 'clear-cache') void clearCache().then(() => { if (route().path === '/diagnostics') render(); toast('Cached Amazon data cleared.'); });
   if (action === 'delete-all') {
@@ -645,10 +680,11 @@ document.addEventListener('click', event => {
     if (!storageProblem) toast('Added to your cart.');
   }
   if (action === 'save') saveDialog(id);
-  if (action === 'new-list') listDialog(null, button.dataset.product || '');
-  if (action === 'rename-list') listDialog(state.lists.find(l => l.id === id));
+  if (action === 'new-list') withForm(f => f.list(null, button.dataset.product || ''));
+  if (action === 'rename-list') withForm(f => { const l = state.lists.find(x => x.id === id); if (l) f.list(l); });
   if (action === 'toggle-list') {
     const list = state.lists.find(l => l.id === listId);
+    if (!list) return;
     if (!list.items.includes(id) && !ensureSaved(id)) return;
     if (list.items.includes(id)) list.items = list.items.filter(item => item !== id); else list.items.push(id);
     persist();
@@ -658,8 +694,10 @@ document.addEventListener('click', event => {
   }
   if (action === 'remove-list-item') {
     const list = state.lists.find(l => l.id === listId);
+    if (!list) return;
     list.items = list.items.filter(item => item !== id);
     persist(); render();
+    main.focus({ preventScroll: true });
   }
   if (action === 'delete-list') confirmDialog('Remove this list?', 'The products will stay in your saved products and cart.', 'confirm-delete-list', id);
   if (action === 'confirm-delete-list') {
@@ -672,7 +710,9 @@ document.addEventListener('click', event => {
     state.products = state.products.filter(p => p.id !== id);
     state.cart = state.cart.filter(c => c.id !== id);
     state.lists.forEach(l => l.items = l.items.filter(item => item !== id));
-    persist(); dialog.close(); location.hash = '/';
+    persist(); dialog.close();
+    if (route().path === '/') { render(); main.focus({ preventScroll: true }); }
+    else location.hash = '/';
   }
   if (action === 'quantity') {
     const entry = state.cart.find(c => c.id === id);
@@ -725,41 +765,12 @@ document.addEventListener('submit', async event => {
     else if (route().path === '/') { filters.query = text; renderResults(); }
     return;
   }
-  const data = new FormData(form);
-  if (form.id === 'import-form') {
-    try {
-      const id = parseAsin(data.get('link'));
-      const existing = savedProduct(id);
-      if (!existing && state.products.length >= MAX_PRODUCTS) throw new Error('This device already has 1,000 products. Remove a product before adding another.');
-      const known = existing || (lookup(id) && snapshot(lookup(id)));
-      const priceText = String(data.get('price')).trim();
-      const price = priceText ? Number(priceText) : null;
-      if (price != null && (!Number.isFinite(price) || price < 0 || price > 1000000)) throw new Error('Enter a valid price between 0 and 1,000,000.');
-      const editing = Boolean(form.dataset.edit);
-      const product = snapshot({ id, title: String(data.get('title')).trim() || (editing ? `Amazon product ${id}` : known?.title || `Amazon product ${id}`), brand: known?.brand ?? null, image: known?.image ?? null, price: !editing && !priceText && known ? known.price : price == null ? null : Math.round(price * 100) / 100 }, String(data.get('note')).trim() || (!editing ? existing?.note || '' : ''));
-      if (existing) Object.assign(existing, product); else state.products.unshift(product);
-      persist(); dialog.close();
-      if (route().path === `/product/${id}`) render(); else location.hash = `/product/${id}`;
-      if (!storageProblem) toast(existing ? 'Product updated.' : 'Your product is ready.');
-    } catch (error) { $('#form-error').textContent = error.message; }
-  }
-  if (form.id === 'list-form') {
-    const name = String(data.get('name')).trim();
-    if (!name) { $('#form-error').textContent = 'Give your list a name.'; return; }
-    if (!form.dataset.id && state.lists.length >= 100) { $('#form-error').textContent = 'You can keep up to 100 lists on this device.'; return; }
-    if (state.lists.some(l => l.name.toLowerCase() === name.toLowerCase() && l.id !== form.dataset.id)) { $('#form-error').textContent = 'A list already has that name.'; return; }
-    if (form.dataset.product && !ensureSaved(form.dataset.product)) return;
-    const list = form.dataset.id ? state.lists.find(l => l.id === form.dataset.id) : { id: crypto.randomUUID(), name, items: [] };
-    list.name = name;
-    if (form.dataset.product && !list.items.includes(form.dataset.product)) list.items.push(form.dataset.product);
-    if (!form.dataset.id) state.lists.push(list);
-    persist(); dialog.close(); render();
-    if (!storageProblem) toast(form.dataset.product ? `Saved to ${name}.` : 'List saved.');
-  }
+  withForm(f => f.submit(form)); // the product and list name forms
 });
 
 document.addEventListener('change', event => { if (event.target.id === 'restore-file') void withData(d => d.chooseBackup(event.target)); });
 
+dialog.addEventListener('close', () => { dialogSeq++; });
 dialog.addEventListener('click', event => {
   if (event.target !== dialog) return;
   const rect = dialog.getBoundingClientRect();
@@ -768,6 +779,15 @@ dialog.addEventListener('click', event => {
 document.addEventListener('mousedown', event => { if (event.target.closest('#suggest-list')) event.preventDefault(); });
 document.addEventListener('focusout', event => { if (event.target.id === 'search') closeSuggest(); });
 document.addEventListener('keydown', event => {
+  const openMore = main.querySelector('.card-more[aria-expanded="true"]');
+  if (openMore && !dialog.open) {
+    const inside = openMore.parentNode.contains(event.target);
+    if (event.key === 'Escape' || (event.key === 'Tab' && inside)) {
+      closeCardMenus();
+      if (event.key === 'Escape') { event.preventDefault(); if (inside) openMore.focus(); }
+      return;
+    }
+  }
   if (event.target.id === 'search' && suggest.items.length) {
     const n = suggest.items.length;
     if (event.key === 'ArrowDown') { event.preventDefault(); moveSuggest((suggest.active + 1) % n); }
@@ -778,6 +798,7 @@ document.addEventListener('keydown', event => {
   }
   if (event.key === '/' && !event.ctrlKey && !event.metaKey && !event.altKey && !dialog.open && !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)) {
     event.preventDefault();
+    closeCardMenus();
     if (!['/', '/search'].includes(route().path)) { location.hash = '/'; setTimeout(() => $('#search')?.focus(), 0); }
     else $('#search')?.focus();
   }

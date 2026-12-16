@@ -13,20 +13,24 @@
   <link rel="icon" href="./favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="./styles.css">
   <script type="module" src="./app.js"></script>
+  <link rel="modulepreload" href="./core.js">
+  <link rel="modulepreload" href="./bridge.js">
+  <link rel="modulepreload" href="./cache.js">
 </head>
 <body>
+  <svg class="sprite" aria-hidden="true"><symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 4.5 4.5"/></symbol><symbol id="i-bookmark" viewBox="0 0 24 24"><path d="M6 4h12v17l-6-4-6 4z"/></symbol><symbol id="i-bag" viewBox="0 0 24 24"><path d="M5 8h14l1 13H4L5 8Z"/><path d="M8 9V6a4 4 0 0 1 8 0v3"/></symbol><symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14m-5-5 5 5-5 5"/></symbol><symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol><symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol><symbol id="i-external" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4 10 14M10 4H4v16h16v-6"/></symbol><symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol><symbol id="i-leaf" viewBox="0 0 24 24"><path d="M20 4C8 2 2 9 6 16c7 4 14-2 14-12ZM5 20 15 10"/></symbol><symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></symbol><symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8.5" r="3.8"/><path d="M4.8 20c.9-3.6 3.8-5.6 7.2-5.6s6.3 2 7.2 5.6"/></symbol><symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.7" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.7" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.7" fill="currentColor" stroke="none"/></symbol></svg>
   <a class="skip-link" href="#main">Skip to content</a>
   <header class="header">
     <a class="brand" href="#/" aria-label="Bare home">bare<span class="brand-dot">.</span><span class="brand-caption">amazon, simplified</span></a>
     <nav aria-label="Main navigation">
       <a href="#/" data-nav="shop">Browse</a>
-      <a href="#/lists" data-nav="lists"><svg class="icon" aria-hidden="true"><use href="./icons.svg#bookmark"/></svg><span>Lists</span></a>
-      <a href="#/cart" data-nav="cart"><svg class="icon" aria-hidden="true"><use href="./icons.svg#bag"/></svg><span>Cart</span><span id="cart-count" class="count">0</span></a>
+      <a href="#/lists" data-nav="lists"><svg class="icon" aria-hidden="true"><use href="#i-bookmark"/></svg><span>Lists</span></a>
+      <a href="#/cart" data-nav="cart"><svg class="icon" aria-hidden="true"><use href="#i-bag"/></svg><span>Cart</span><span id="cart-count" class="count">0</span></a>
       <label class="theme-picker" for="theme"><span>Theme</span><select id="theme" name="theme"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option><option value="sand">Sand</option><option value="ocean">Ocean</option></select></label>
     </nav>
     <div class="account">
       <button class="button secondary account-sign-in" id="account-sign-in" type="button" data-action="data:account" aria-expanded="false" aria-controls="account-menu" title="Sign in to sync your items with Google">Sign in</button>
-      <button class="avatar" id="account-avatar" type="button" data-action="data:account" aria-expanded="false" aria-controls="account-menu" aria-label="Your account" title="Your account" hidden><svg class="icon" aria-hidden="true"><use href="./icons.svg#user"/></svg></button>
+      <button class="avatar" id="account-avatar" type="button" data-action="data:account" aria-expanded="false" aria-controls="account-menu" aria-label="Your account" title="Your account" hidden><svg class="icon" aria-hidden="true"><use href="#i-user"/></svg></button>
       <div class="account-menu" id="account-menu" role="dialog" aria-label="Your account" hidden></div>
     </div>
   </header>

@@ -8,6 +8,7 @@ import * as cacheModule from '../public/cache.js';
 import * as diagnosticsModule from '../public/diagnostics.js';
 import * as dataModule from '../public/data.js';
 import * as guideModule from '../public/guide.js';
+import * as formsModule from '../public/forms.js';
 import { fakeIDB } from './fixtures/fake-idb.mjs';
 import { fakeD1 } from './fixtures/fake-d1.mjs';
 import { handle } from '../server/api.js';
@@ -49,15 +50,17 @@ async function boot(savedState, { bridge, idb, now, fetch, before, userAgent, in
   w.__cache = { ...cacheModule, createStore: options => cacheModule.createStore({ ...options, ...(idb && { idb }), ...(now && { now }) }) };
   w.__diagnostics = diagnosticsModule;
   w.__guide = guideModule;
+  w.__forms = formsModule;
   w.__data = { createDataTools: app => dataModule.createDataTools(Object.create(app, { win: { value: w } })) }; // keeps app's state getter/setter live
   w.__bridge = { createBridge: win => createBridge(win, { pingTimeout: 40 }) };
   const source = (await readFile(new URL('../public/app.js', import.meta.url), 'utf8'))
     .replace(/^import \{([^}]+)\} from '.\/core.js';/m, 'const {$1} = window.__core;')
     .replace(/^import \{([^}]+)\} from '.\/bridge.js';/m, 'const {$1} = window.__bridge;')
     .replace(/^import \{([^}]+)\} from '.\/cache.js';/m, 'const {$1} = window.__cache;')
-    .replace(/^import \{([^}]+)\} from '.\/diagnostics.js';/m, 'const {$1} = window.__diagnostics;')
+    .replace("import('./diagnostics.js')", 'Promise.resolve(window.__diagnostics)')
     .replace("import('./data.js')", 'Promise.resolve(window.__data)')
-    .replace("import('./guide.js')", 'Promise.resolve(window.__guide)');
+    .replace("import('./guide.js')", 'Promise.resolve(window.__guide)')
+    .replace("import('./forms.js')", 'Promise.resolve(window.__forms)');
   w.eval(await readFile(new URL('../public/account.js', import.meta.url), 'utf8')); // a classic script right after the header
   w.eval(source);
   const q = selector => w.document.querySelector(selector);
@@ -71,7 +74,8 @@ async function boot(savedState, { bridge, idb, now, fetch, before, userAgent, in
   const settle = () => wait(90); // longer than the ping timeout used above
   const stored = () => JSON.parse(w.localStorage.getItem(core.STORAGE_KEY));
   const cards = () => qa('.product:not(.skeleton)');
-  return { dom, w, q, qa, click, fill, submit, key, navigate, until, settle, stored, requests, cards };
+  const openForm = async (selector, form = '#import-form') => { click(selector); await until(() => q('#dialog').open && q(form), form); }; // forms.js loads on first use
+  return { dom, w, q, qa, click, fill, submit, key, navigate, until, settle, stored, requests, cards, openForm };
 }
 
 const item = (n, extra = {}) => ({ asin: `B00000000${n}`, title: `Item ${n}`, brand: `Brand ${n}`, price: 10 + n, listPrice: null, rating: null, reviews: null, image: IMG, badge: null, sponsored: false, ...extra });
@@ -89,7 +93,7 @@ test('keyless journey: import, details, list, cart, quantities, persistence', as
   const { q, click, fill, submit, navigate, stored } = app;
   assert.equal(app.cards().length, 0);
   assert.match(q('.empty').textContent, /Start with one good find/);
-  click('[data-action="import"]');
+  await app.openForm('[data-action="import"]');
   fill('[name="link"]', 'https://www.amazon.com/dp/B012345678?tag=tracking');
   fill('[name="title"]', 'My desk lamp');
   fill('[name="price"]', '29.99');
@@ -100,7 +104,7 @@ test('keyless journey: import, details, list, cart, quantities, persistence', as
   assert.equal(q('.detail-info a[target="_blank"]').href, 'https://www.amazon.com/dp/B012345678');
   assert.match(q('.user-note').textContent, /Warm white/);
   click('[data-action="save"]');
-  click('[data-action="new-list"]');
+  await app.openForm('[data-action="new-list"]', '#list-form');
   fill('[name="name"]', 'Desk setup');
   submit('#list-form');
   const list = stored().lists.find(l => l.name === 'Desk setup');
@@ -124,6 +128,104 @@ test('keyless journey: import, details, list, cart, quantities, persistence', as
   assert.equal(stored().cart.length, 1);
 });
 
+test('saved products render in skippable blocks, load the first row of photos at once, and survive the bridge answer', async t => {
+  const products = Array.from({ length: 13 }, (_, i) => ({ id: `B0000000${String(i).padStart(2, '0')}`, title: `Saved ${i}`, price: 1, image: IMG }));
+  const app = await boot({ products }); t.after(() => app.dom.window.close());
+  const blocks = app.qa('#products > .grid');
+  assert.deepEqual(blocks.map(b => b.querySelectorAll('.product').length), [12, 1]);
+  const loading = app.cards().map(c => c.querySelector('img').getAttribute('loading'));
+  assert.deepEqual(loading.slice(0, 5), [null, null, null, null, 'lazy']);
+  app.click('.product .card-more'); // before the bridge has answered
+  const grid = app.q('#products').firstElementChild;
+  await app.settle(); // no bridge here: the answer is "no", and the grid would look the same
+  assert.equal(app.q('#products').firstElementChild, grid, 'the grid was not rebuilt');
+  assert.equal(app.q('.product .card-more').getAttribute('aria-expanded'), 'true');
+  assert.match(app.q('.notice').textContent, /Add Bare Bridge/);
+});
+
+test('the ⋯ card menu removes a product from Your products or from a list', async t => {
+  const list = { id: 'list-1', name: 'Desk', items: ['B012345678', 'B087654321'] };
+  const app = await boot({ products: [{ id: 'B012345678', title: 'Desk lamp', price: 20 }, { id: 'B087654321', title: 'Pocket notebook', price: 5 }], lists: [list], cart: [{ id: 'B012345678', quantity: 1 }] });
+  t.after(() => app.dom.window.close());
+  const { q, qa, click, key, navigate, stored } = app;
+  assert.equal(qa('.remove-from-list').length, 0);
+  const more = q('.product .card-more');
+  assert.equal(more.getAttribute('aria-label'), 'More options for Desk lamp');
+  click('.product .card-more');
+  assert.equal(more.getAttribute('aria-expanded'), 'true');
+  assert.equal(app.w.document.activeElement.textContent, 'Remove from your products');
+  key('.card-menu-list .menu-item', 'Escape');
+  assert.equal(more.getAttribute('aria-expanded'), 'false');
+  assert.equal(app.w.document.activeElement, more);
+  click('.product .card-more');
+  key('.card-menu-list .menu-item', '/');
+  assert.equal(more.getAttribute('aria-expanded'), 'false');
+  assert.equal(app.w.document.activeElement, q('#search'));
+  click('.product .card-more');
+  click('h2'); // a click elsewhere closes it
+  assert.equal(more.getAttribute('aria-expanded'), 'false');
+  click('.product .card-more');
+  click('.card-menu-list [data-action="delete-product"]');
+  click('dialog [data-action="confirm-delete-product"]');
+  assert.deepEqual(stored().products.map(p => p.id), ['B087654321']);
+  assert.equal(stored().cart.length, 0);
+  assert.equal(app.cards().length, 1);
+  assert.equal(q('.product-title').textContent, 'Pocket notebook');
+  await navigate('/lists/list-1');
+  assert.equal(q('.card-menu-list .menu-item').textContent, 'Remove from list');
+  click('.product .card-more');
+  click('.card-menu-list [data-action="remove-list-item"]');
+  assert.deepEqual(stored().lists.find(l => l.id === 'list-1').items, []);
+  assert.equal(stored().products.length, 1);
+});
+
+test('lazy module failures and stale form opens degrade cleanly without clobbering state', async t => {
+  const list = { id: 'list-1', name: 'Desk', items: [] };
+  const app = await boot({ products: [{ id: 'B012345678', title: 'Lamp', price: 20 }], lists: [list] });
+  t.after(() => app.dom.window.close());
+  const { w, q, click, fill, submit, navigate, until } = app;
+
+  // Diagnostics module load failure shows a toast + retry state instead of rejecting unhandled.
+  const failing = Promise.reject(new Error('offline'));
+  failing.catch(() => {});
+  w.__diagnostics = failing;
+  await navigate('/diagnostics');
+  await until(() => q('.empty'), 'diagnostics error state');
+  assert.match(q('.empty').textContent, /Couldn’t load diagnostics/);
+  assert.match(q('#toast').textContent, /Couldn’t load this part of Bare/);
+
+  // Clicking Add product and navigating away before forms.js resolves must not open a stale dialog.
+  await navigate('/');
+  let resolveForms;
+  w.__forms = new Promise(resolve => { resolveForms = resolve; });
+  click('[data-action="import"]');
+  await navigate('/lists');
+  resolveForms(formsModule);
+  await wait(20);
+  assert.equal(q('#dialog').open, false);
+
+  // A background storage re-render on the same page must not drop a pending form open.
+  const app2 = await boot({ products: [{ id: 'B012345678', title: 'Lamp', price: 20 }], lists: [list] });
+  t.after(() => app2.dom.window.close());
+  let resolveSamePage;
+  app2.w.__forms = new Promise(resolve => { resolveSamePage = resolve; });
+  app2.click('[data-action="import"]');
+  const updated = { ...core.emptyState(), products: [{ id: 'B012345678', title: 'Lamp updated', brand: null, price: 20, image: null, note: '' }], lists: [list] };
+  app2.w.dispatchEvent(new app2.w.StorageEvent('storage', { key: core.STORAGE_KEY, newValue: JSON.stringify(updated) }));
+  resolveSamePage(formsModule);
+  await app2.until(() => app2.q('#dialog').open && app2.q('#import-form'), 'form after same-page storage update');
+
+  // Deleting a list in another tab while its Rename dialog is open fails gracefully on submit.
+  await navigate('/lists/list-1');
+  w.__forms = formsModule;
+  await app.openForm('[data-action="rename-list"]', '#list-form');
+  const next = { ...core.emptyState(), products: [{ id: 'B012345678', title: 'Lamp', brand: null, price: 20, image: null, note: '' }] };
+  w.dispatchEvent(new w.StorageEvent('storage', { key: core.STORAGE_KEY, newValue: JSON.stringify(next) }));
+  fill('[name="name"]', 'Renamed');
+  submit('#list-form');
+  assert.match(q('#form-error').textContent, /removed/i);
+});
+
 test('without the bridge, local filtering, the Amazon fallback, and import still work', async t => {
   const saved = { products: [{ id: 'B012345678', title: 'Desk lamp', price: 20 }, { id: 'B087654321', title: 'Pocket notebook', price: 5 }] };
   const app = await boot(saved); t.after(() => app.dom.window.close());
@@ -140,7 +242,7 @@ test('without the bridge, local filtering, the Amazon fallback, and import still
   fill('#search', 'does not exist');
   assert.match(q('.empty').textContent, /Nothing saved matches/);
   assert.equal(q('.empty a[target="_blank"]').href, 'https://www.amazon.com/s?k=does+not+exist');
-  click('.empty [data-action="import"]');
+  await app.openForm('.empty [data-action="import"]');
   assert.equal(q('#dialog').open, true);
   click('[data-action="close-dialog"]');
   fill('#search', '');
@@ -309,7 +411,7 @@ test('live search renders real cards and hides sponsored results by default', as
   const img = first.querySelector('img');
   assert.equal(img.src, `https://m.media-amazon.com/images/I/${IMG}._AC_UL320_.jpg`);
   assert.equal(img.getAttribute('srcset'), `https://m.media-amazon.com/images/I/${IMG}._AC_UL320_.jpg 1x, https://m.media-amazon.com/images/I/${IMG}._AC_UL640_.jpg 2x`);
-  assert.equal(img.getAttribute('loading'), 'lazy');
+  assert.equal(img.getAttribute('loading'), null, 'the first row loads its photos at once');
   assert.equal(img.getAttribute('decoding'), 'async');
   assert.equal(img.getAttribute('referrerpolicy'), 'no-referrer');
   assert.ok(img.getAttribute('width') && img.getAttribute('height'));
@@ -575,7 +677,7 @@ test('adding to cart or saving from a search card persists an offline snapshot',
 test('unsafe links are rejected and product/list content is rendered as text', async t => {
   const app = await boot(); t.after(() => app.dom.window.close());
   const { q, click, fill, submit, navigate, stored } = app;
-  click('[data-action="import"]');
+  await app.openForm('[data-action="import"]');
   fill('[name="link"]', 'https://amazon.com.evil.test/dp/B012345678');
   submit('#import-form');
   assert.match(q('#form-error').textContent, /Use an https/);
@@ -585,7 +687,7 @@ test('unsafe links are rejected and product/list content is rendered as text', a
   await navigate('/product/B012345678');
   assert.equal(q('h1').textContent, '<img src=x onerror=alert(1)>');
   assert.equal(q('main img'), null);
-  click('[data-action="edit-product"]');
+  await app.openForm('[data-action="edit-product"]');
   fill('[name="title"]', 'Updated');
   submit('#import-form');
   assert.equal(q('h1').textContent, 'Updated');
@@ -600,12 +702,12 @@ test('list rename, duplicate name validation, delete, and cross-tab clearing', a
   const app = await boot(); t.after(() => app.dom.window.close());
   const { w, q, click, fill, submit, navigate, stored } = app;
   await navigate('/lists');
-  click('[data-action="new-list"]'); fill('[name="name"]', 'Saved for later'); submit('#list-form');
+  await app.openForm('[data-action="new-list"]', '#list-form'); fill('[name="name"]', 'Saved for later'); submit('#list-form');
   assert.match(q('#form-error').textContent, /already/);
   fill('[name="name"]', 'Weekend'); submit('#list-form');
   const list = stored().lists.find(l => l.name === 'Weekend');
   await navigate(`/lists/${list.id}`);
-  click('[data-action="rename-list"]'); fill('[name="name"]', 'Next weekend'); submit('#list-form');
+  await app.openForm('[data-action="rename-list"]', '#list-form'); fill('[name="name"]', 'Next weekend'); submit('#list-form');
   assert.equal(q('h1').textContent, 'Next weekend');
   click('[data-action="delete-list"]'); click('[data-action="confirm-delete-list"]'); await navigate('/lists');
   assert.equal(stored().lists.length, 1);
@@ -648,7 +750,7 @@ test('delete all requires confirmation, clears every item, and stays empty after
   assert.equal(q('h1').textContent, 'Desk setup');
   assert.ok(q('.empty'));
   await navigate('/');
-  click('[data-action="import"]');
+  await app.openForm('[data-action="import"]');
   fill('[name="link"]', 'B087654321'); fill('[name="title"]', 'New product');
   submit('#import-form');
   await navigate('/');
@@ -703,7 +805,7 @@ test('storage events that change nothing are ignored', async t => {
 
 test('a real change from another tab never closes a form the user is typing in', async t => {
   const app = await boot({ products: [{ id: 'B012345678', title: 'Lamp' }] }); t.after(() => app.dom.window.close());
-  app.click('[data-action="import"]');
+  await app.openForm('[data-action="import"]');
   app.fill('[name="title"]', 'half typed');
   const next = { ...core.emptyState(), products: [{ id: 'B087654321', title: 'From the other tab', brand: null, price: null, image: null, note: '' }] };
   app.w.dispatchEvent(new app.w.StorageEvent('storage', { key: core.STORAGE_KEY, newValue: JSON.stringify(next) }));
@@ -717,7 +819,7 @@ test('a real change from another tab never closes a form the user is typing in',
   const again = { ...next, lists: [{ id: 'x', name: 'New name', items: [] }] };
   app.click('[data-action="close-dialog"]');
   app.click('[data-action="save"]');
-  app.click('[data-action="new-list"]');
+  await app.openForm('[data-action="new-list"]', '#list-form');
   app.fill('[name="name"]', 'typing');
   app.w.dispatchEvent(new app.w.StorageEvent('storage', { key: core.STORAGE_KEY, newValue: JSON.stringify(again) }));
   assert.equal(app.q('#dialog').open, true);
