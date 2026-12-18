@@ -11,6 +11,7 @@ import * as guideModule from '../public/guide.js';
 import * as formsModule from '../public/forms.js';
 import * as searchModule from '../public/search.js';
 import * as zoomModule from '../public/zoom.js';
+import * as variantsModule from '../public/variants.js';
 import * as preloadModule from '../public/preload.js';
 import { fakeIDB } from './fixtures/fake-idb.mjs';
 import { fakeD1 } from './fixtures/fake-d1.mjs';
@@ -58,6 +59,7 @@ async function boot(savedState, { bridge, idb, now, fetch, before, userAgent, in
   w.__forms = formsModule;
   w.__search = { createSearchExtras: (app, shown) => searchModule.createSearchExtras({ ...app, win: w }, shown) };
   w.__searchLoad = () => Promise.resolve(searchReady).then(() => w.__search);
+  w.__variants = variantsModule;
   w.__zoom = { createZoom: app => zoomModule.createZoom({ ...app, win: w }) };
   w.__preload = { createPreloader: app => preloadModule.createPreloader({ ...app, win: w, ...preload }) };
   w.__data = { createDataTools: app => dataModule.createDataTools(Object.create(app, { win: { value: w } })) }; // keeps app's state getter/setter live
@@ -72,6 +74,7 @@ async function boot(savedState, { bridge, idb, now, fetch, before, userAgent, in
     .replace("import('./forms.js')", 'Promise.resolve(window.__forms)')
     .replace("import('./search.js')", 'window.__searchLoad()')
     .replace("import('./zoom.js')", 'Promise.resolve(window.__zoom)')
+    .replace("import('./variants.js')", 'Promise.resolve(window.__variants)')
     .replace("import('./preload.js')", 'Promise.resolve(window.__preload)');
   w.eval(await readFile(new URL('../public/account.js', import.meta.url), 'utf8')); // a classic script right after the header
   w.eval(source);
@@ -96,7 +99,8 @@ const productDto = (extra = {}) => ({
   asin: 'B000000001', title: 'Item 1 — full title', brand: 'Brand 1', price: 12.5, listPrice: 15, rating: 4.4, reviews: 321,
   images: [IMG, '81AAAAAA11', '91BBBBBB22'], bullets: ['Quiet motor', 'Folds flat'], details: [['Material', 'Steel'], ['Weight', '2 lb']],
   breadcrumbs: ['Home', 'Lamps'], availability: 'In Stock', buyable: true, soldBy: 'Amazon', shipsFrom: 'Amazon',
-  variants: { dimensions: ['Color', 'Size'], options: [{ asin: 'B000000001', values: ['Red', 'S'] }, { asin: 'B000000002', values: ['Red', 'M'] }, { asin: 'B000000003', values: ['Blue', 'S'] }] },
+  variants: { dimensions: ['Color', 'Size'], options: [{ asin: 'B000000001', values: ['Red', 'S'] }, { asin: 'B000000002', values: ['Red', 'M'] }, { asin: 'B000000003', values: ['Blue', 'S'], image: 'A1BLUEMAIN' }],
+    choices: [[{ value: 'Blue', image: 'S1BLUETILE' }, { value: 'Red', image: 'S1REDTILE' }], [{ value: 'S', image: null }, { value: 'M', image: null }]] },
   ...extra,
 });
 
@@ -807,15 +811,54 @@ test('a product page renders instantly from search data, then hydrates with the 
   await app.until(() => !app.q('.viewer-stage') && !app.q('dialog').classList.contains('viewer'), 'the viewer to step aside');
   app.q('dialog').close();
   assert.equal(app.q('dialog').classList.contains('viewer'), false);
-  // Variants: one select per dimension; choosing a value navigates to the best-matching option.
-  const selects = app.qa('select[data-variant]');
-  assert.deepEqual(selects.map(s => s.value), ['Red', 'S']);
-  assert.deepEqual([...selects[0].options].map(o => o.value), ['Red', 'Blue']);
-  selects[0].value = 'Blue';
-  selects[0].dispatchEvent(new app.w.Event('change', { bubbles: true }));
-  await wait(15);
-  assert.equal(app.w.location.hash, '#/product/B000000003');
+  // Variants: a row of tiles per dimension, in Amazon's order (photo tiles when Amazon has tile photos), each linking
+  // to the best-matching option. Hovering a tile previews that option's photo and name; leaving restores them.
+  await app.until(() => app.q('.variant-tile'), 'variant tiles');
+  const tiles = dim => app.qa(`.variant-tile[data-dim="${dim}"]`);
+  assert.deepEqual(tiles(0).map(t => t.dataset.value), ['Blue', 'Red']);
+  assert.deepEqual(tiles(1).map(t => t.dataset.value), ['S', 'M']);
+  assert.deepEqual(app.qa('.variant-tile[aria-current="true"]').map(t => t.dataset.value), ['Red', 'S']);
+  assert.deepEqual(tiles(0).map(t => t.getAttribute('href')), ['#/product/B000000003', '#/product/B000000001']);
+  assert.equal(tiles(0)[0].querySelector('img').src, 'https://m.media-amazon.com/images/I/S1BLUETILE._AC_US160_.jpg');
+  assert.equal(tiles(1)[0].querySelector('img'), null);
+  assert.equal(app.q('#variant-0').textContent, 'Color: Red');
+  const shownPhoto = app.q('#gallery-main img').src;
+  tiles(0)[0].dispatchEvent(new app.w.MouseEvent('pointerover', { bubbles: true }));
+  assert.equal(app.q('#gallery-main img').src, 'https://m.media-amazon.com/images/I/A1BLUEMAIN._AC_SL1000_.jpg');
+  assert.equal(app.q('#variant-0').textContent, 'Color: Blue');
+  tiles(0)[0].dispatchEvent(new app.w.MouseEvent('pointerout', { bubbles: true, relatedTarget: app.q('.detail-info h1') }));
+  assert.equal(app.q('#gallery-main img').src, shownPhoto);
+  assert.equal(app.q('#variant-0').textContent, 'Color: Red');
+  // From Red/S, M keeps Red (exact); there is no Blue in M, so the M tile would only be dashed on a Blue page.
+  assert.deepEqual(app.qa('.variant-tile.other').map(t => t.dataset.value), []);
+  app.click('.variant-tile[data-dim="0"][data-value="Blue"]');
+  await app.until(() => app.w.location.hash === '#/product/B000000003', 'variant navigation');
   await app.until(() => app.requests.some(r => r.type === 'product' && r.payload.asin === 'B000000003'), 'variant fetch');
+});
+
+test('choosing a variant tile keeps the tile order, the scroll position and the focus', async t => {
+  // Amazon puts the current value first, so each variant page orders its tiles differently.
+  const order = { B000000001: ['Red', 'Blue'], B000000003: ['Blue', 'Red'] };
+  const dto = ({ asin }) => productDto({ asin, variants: { ...productDto().variants, choices: [order[asin].map(value => ({ value, image: null })), [{ value: 'S', image: null }, { value: 'M', image: null }]] } });
+  const app = await boot(null, { bridge: { product: async payload => dto(payload) } });
+  t.after(() => app.dom.window.close());
+  let scrolled = 0;
+  app.w.scrollTo = () => { scrolled++; };
+  app.navigate('#/product/B000000001');
+  await app.until(() => app.q('.variant-tile'), 'variant tiles');
+  const values = () => app.qa('.variant-tile[data-dim="0"]').map(tile => tile.dataset.value);
+  assert.deepEqual(values(), ['Red', 'Blue']);
+  scrolled = 0;
+  app.q('.variant-tile[data-value="Blue"]').focus();
+  app.click('.variant-tile[data-value="Blue"]');
+  await app.until(() => app.q('.variant-tile[aria-current="true"][data-value="Blue"]'), 'the Blue variant page');
+  assert.deepEqual(values(), ['Red', 'Blue']);
+  assert.equal(app.w.document.activeElement.dataset.value, 'Blue');
+  assert.equal(scrolled, 0);
+  // Ordinary navigation still starts at the top.
+  app.navigate('#/cart');
+  await wait(10);
+  assert.ok(scrolled > 0);
 });
 
 test('a product page works for any valid ASIN and refreshes saved details without touching the note', async t => {

@@ -152,6 +152,26 @@ test('variant names come from the twister block, not an earlier "dimensions" key
   assert.deepEqual(product.variants.dimensions, ['Color', 'Size', 'Total product quantity']);
 });
 
+test('variant tiles keep Amazon\'s order and photos, and each option gets its main photo', () => {
+  const tile = (value, id) => `<li data-asin="B00000000X"><span class="a-button"><img alt="${value}" src="https://m.media-amazon.com/images/I/${id}._SS64_.jpg" class="swatch-image"></span></li>`;
+  const html = `<html><body><span id="productTitle">Toy</span>
+    <div id="inline-twister-dim-title-color_name">Color: Blue</div><div id="inline-twister-dim-title-size_name">Size: Large</div>
+    <ul id="inline-twister-expander-content-color_name">${tile('Blue', '41BLUETILE')}${tile('Red/Pig', '41REDTILE1')}${tile('Blue', '41BLUETILE')}${tile('Gone', '41GONETILE')}</ul>
+    <ul id="inline-twister-expander-content-size_name"><li><span class="swatch-title-text-display"> Large </span></li></ul>
+    <script>var data = { "dimensions" : ["color_name","size_name"], "variationValues" : {"size_name":["Small","Large"],"color_name":["Blue","Red/Pig"]},
+      "dimensionValuesDisplayData" : {"B000000001":["Red/Pig","Small"],"B000000002":["Blue","Large"],"B000000003":["Blue","Small"]} };</script>
+    <script>P.register('ImageBlockBTF', { "colorToAsin":{"Red\\/Pig Small":{"asin":"B000000001"},"Blue Large":{"asin":"B000000002"}},
+      "colorImages":{"Red\\/Pig Small":[{"large":"https://m.media-amazon.com/images/I/41REDLARGE._AC_.jpg","hiRes":"https://m.media-amazon.com/images/I/61REDHIRES._AC_SL1500_.jpg","variant":"MAIN"}],
+      "Blue Large":[{"large":"https://m.media-amazon.com/images/I/41BLUEBACK._AC_.jpg","hiRes":null,"variant":"PT01"},{"large":"https://m.media-amazon.com/images/I/41BLUEMAIN._AC_.jpg","hiRes":null,"variant":"MAIN"}]} });</script></body></html>`;
+  const { variants } = parseProduct(documentOf(html), html, 'B000000002');
+  assert.deepEqual(variants.dimensions, ['Color', 'Size']);
+  assert.deepEqual(variants.choices, [
+    [{ value: 'Blue', image: '41BLUETILE' }, { value: 'Red/Pig', image: '41REDTILE1' }],
+    [{ value: 'Large', image: null }, { value: 'Small', image: null }],
+  ]);
+  assert.deepEqual(variants.options.map(o => [o.asin, o.image ?? null]), [['B000000001', '61REDHIRES'], ['B000000002', '41BLUEMAIN'], ['B000000003', null]]);
+});
+
 test('productCoupon extracts one-time coupons, strips Terms, and ignores hidden or Subscribe & Save coupons', () => {
   const wrap = inner => `<html><body><span id="productTitle">Coffee Pods</span><div id="apex_desktop">${inner}</div></body></html>`;
   const oneTime = wrap(`<div id="promoPriceBlockMessage_feature_div">

@@ -119,7 +119,12 @@ test('bridge products are validated, including variants', () => {
   assert.deepEqual(p.images, ['71k0d1eTetL']);
   assert.deepEqual(p.bullets, ['One']);
   assert.deepEqual(p.details, [['Color', 'Red']]);
-  assert.deepEqual(p.variants, { dimensions: ['Color'], options: [{ asin: 'B000000002', values: ['Red'] }] });
+  assert.deepEqual(p.variants, { dimensions: ['Color'], options: [{ asin: 'B000000002', values: ['Red'], image: null }], choices: [[{ value: 'Red', image: null }]] });
+  // Tile order and photos come from the bridge when it sends them; unknown values and bad photo ids are dropped.
+  const tiles = cleanProduct({ ...dto, variants: { dimensions: ['Color'], options: [{ asin: 'B000000002', values: ['Red'], image: '71k0d1eTetL' }, { asin: 'B000000003', values: ['Blue'], image: 'bad id' }],
+    choices: [[{ value: 'Blue', image: '51vhpuhlyzL' }, { value: 'Green', image: '51vhpuhlyzL' }, { value: 'Red', image: 'https://x.test/a.jpg' }]] } }, 'B000000001').variants;
+  assert.deepEqual(tiles.options.map(o => o.image), ['71k0d1eTetL', null]);
+  assert.deepEqual(tiles.choices, [[{ value: 'Blue', image: '51vhpuhlyzL' }, { value: 'Red', image: null }]]);
   assert.equal(p.buyable, true);
   assert.equal(cleanProduct(dto, 'B0000000AA'), null);
   assert.equal(cleanProduct({ ...dto, asin: 'x' }), null);

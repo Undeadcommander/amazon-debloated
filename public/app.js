@@ -348,11 +348,18 @@ function renderList(list) {
 }
 
 // ---- Product ----
+// Variant tiles (Amazon-style photo and text tiles with hover previews) live in variants.js, loaded with the first
+// product that has variants; until then its .variants box is empty and is filled in once the module arrives.
+let variants = null, variantsLoad;
 function variantsHtml(p) {
-  const v = p.variants;
-  if (!v) return '';
-  const current = v.options.find(o => o.asin === p.id);
-  return `<div class="variants">${v.dimensions.map((dim, i) => `<label>${esc(dim)}<select data-variant="${i}">${[...new Set(v.options.map(o => o.values[i]))].map(val => `<option value="${esc(val)}" ${current?.values[i] === val ? 'selected' : ''}>${esc(val)}</option>`).join('')}</select></label>`).join('')}</div>`;
+  if (!p.variants) return '';
+  if (variants) return variants.html(p);
+  variantsLoad ??= import('./variants.js').then(m => {
+    variants = m.createVariants({ main, esc, product: () => currentProduct });
+    const box = main.querySelector('.variants');
+    if (box && currentProduct?.variants) { box.outerHTML = variants.html(currentProduct); variants.refocus(); }
+  }, () => variantsLoad = null);
+  return '<div class="variants"></div>';
 }
 
 function productHtml(p, status) {
@@ -386,6 +393,7 @@ function paintProduct(p, status) {
   const selector = active && active !== main && main.contains(active) ? (active.dataset.action ? `[data-action="${active.dataset.action}"]${active.dataset.id ? `[data-id="${active.dataset.id}"]` : ''}` : '') : '';
   main.innerHTML = productHtml(p, status);
   if (selector) main.querySelector(selector)?.focus();
+  variants?.refocus();
   document.title = `${p.title} — Bare`;
 }
 
@@ -568,6 +576,7 @@ async function clearCache() {
 // ---- Rendering ----
 function render({ focus = false } = {}) {
   const id = ++renderId;
+  const fromTile = variants?.arrived(location.hash); // a tile was chosen: stay where you are
   clearTimeout(syncTimer);
   suggest.items = [];
   const { path } = route();
@@ -587,7 +596,7 @@ function render({ focus = false } = {}) {
   else if (asin) renderProduct(asin, id);
   else main.innerHTML = `<div class="page-head"><h1>Nothing here.</h1></div>${empty('This page has moved on.', 'The product or list may have been removed from this device.', '<a class="button" href="#/">Back to browsing</a>')}`;
   updateNav();
-  if (focus) { main.focus({ preventScroll: true }); window.scrollTo(0, 0); }
+  if (focus && !fromTile) { main.focus({ preventScroll: true }); window.scrollTo(0, 0); }
 }
 
 function openDialog(title, body) {
@@ -635,6 +644,7 @@ document.addEventListener('click', event => {
   if (action === 'setup') showSetup();
   if (action === 'retry') render();
   if (action === 'toggle-sponsored' && lastResults) { showSponsored = !showSponsored; paintResults(...lastResults); $('[data-action="toggle-sponsored"]')?.focus(); }
+  if (action === 'variant-more') variants?.more(button);
   if (action === 'gallery' && currentProduct) {
     const image = currentProduct.images[Number(button.dataset.index)];
     const big = $('#gallery-main img');
@@ -736,13 +746,6 @@ document.addEventListener('change', event => {
   if (target.id === 'sort') {
     const { q, rh } = searchParams(route().params);
     location.hash = searchHash(q, 1, target.value, rh);
-  }
-  if (target.dataset.variant != null && currentProduct?.variants) {
-    const i = Number(target.dataset.variant);
-    const { options } = currentProduct.variants;
-    const now = options.find(o => o.asin === currentProduct.id)?.values ?? [];
-    const best = options.filter(o => o.values[i] === target.value).map(o => [o, o.values.filter((v, j) => j !== i && v === now[j]).length]).sort((a, b) => b[1] - a[1])[0];
-    if (best) location.hash = `/product/${best[0].asin}`;
   }
 });
 

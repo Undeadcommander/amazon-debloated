@@ -33,7 +33,7 @@ Content script → page (exactly one response per request `id`):
 
 | type | payload | data |
 |---|---|---|
-| `ping` | `{}` | `{ ready: true, version: '2.2.2' }` |
+| `ping` | `{}` | `{ ready: true, version: '2.3.0' }` |
 | `suggest` | `{ q }` (1–200 chars) | `{ q, suggestions: string[] }` (≤ 10) |
 | `search` | `{ q, page = 1, sort = '', rh = '', priority? }` | `SearchResult` |
 | `product` | `{ asin, priority? }` | `Product` |
@@ -123,7 +123,11 @@ interface Product {
                                     // extensions omit it and the app treats a missing or invalid value as null.
   variants: null | {
     dimensions: string[];           // e.g. ['Color', 'Length', 'Size']
-    options: { asin: string; values: string[] }[];   // ≤ 80; values align with dimensions
+    options: { asin: string; values: string[]; image?: ImageId }[];   // ≤ 300; values align with dimensions;
+                                    // image is that variant's main photo (from the page's per-variant galleries)
+    choices?: { value: string; image: ImageId | null }[][];  // per dimension, each value in the order Amazon's
+                                    // tiles show it, with the tile's photo or null. Optional (2.3.0+): older
+                                    // extensions omit it and option images; the app then lists values in option order.
   };
 }
 ```

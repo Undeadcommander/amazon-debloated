@@ -29,7 +29,7 @@ export function amazonSearchUrl(query, rh = '') {
   return `https://www.amazon.com/s?${params}`;
 }
 
-const IMAGE_SIZES = { card: '_AC_UL320_', card2x: '_AC_UL640_', detail: '_AC_SL1000_', zoom: '_AC_SL1500_', thumb: '_AC_US100_' };
+const IMAGE_SIZES = { card: '_AC_UL320_', card2x: '_AC_UL640_', detail: '_AC_SL1000_', zoom: '_AC_SL1500_', thumb: '_AC_US100_', swatch: '_AC_US160_' };
 /** Builds an Amazon image URL from a validated ImageId. Raw URLs are never accepted. */
 export function imageUrl(id, kind = 'card') {
   return isImageId(id) && IMAGE_SIZES[kind] ? `https://m.media-amazon.com/images/I/${id}.${IMAGE_SIZES[kind]}.jpg` : null;
@@ -240,6 +240,24 @@ export function withPrice(rh, min, max) {
 // Optional (older extensions never send it); a coupon line longer than 80 characters is dropped, not cut.
 const cleanCoupon = value => { const text = str(value, 81); return text && text.length <= 80 ? text : null; };
 
+const MAX_VARIANTS = 300;
+/**
+ * Every value of each dimension, in the order Amazon shows them, with the photo of its tile (or null).
+ * The bridge's order comes first (optional: older extensions don't send it); values only the options name follow.
+ */
+function variantChoices(dimensions, options, raw) {
+  return dimensions.map((_, i) => {
+    const known = new Set(options.map(o => o.values[i]));
+    const choices = [];
+    const given = Array.isArray(raw?.[i]) ? raw[i] : [];
+    for (const c of [...given.slice(0, MAX_VARIANTS), ...[...known].map(value => ({ value }))]) {
+      const value = str(c?.value, 80);
+      if (known.has(value) && !choices.some(x => x.value === value)) choices.push({ value, image: isImageId(c.image) ? c.image : null });
+    }
+    return choices;
+  });
+}
+
 export function cleanProduct(raw, expected) {
   if (!raw || typeof raw !== 'object' || !isAsin(raw.asin) || (expected && raw.asin !== expected)) return null;
   const title = str(raw.title, 300);
@@ -248,8 +266,9 @@ export function cleanProduct(raw, expected) {
   const v = raw.variants;
   if (v && Array.isArray(v.dimensions) && Array.isArray(v.options)) {
     const dimensions = v.dimensions.slice(0, 6).map(d => str(d, 40));
-    const options = v.options.slice(0, 80).filter(o => o && isAsin(o.asin) && Array.isArray(o.values) && o.values.length === dimensions.length).map(o => ({ asin: o.asin, values: o.values.map(x => str(x, 80)) }));
-    if (dimensions.length && dimensions.every(Boolean) && options.length) variants = { dimensions, options };
+    const options = v.options.slice(0, MAX_VARIANTS).filter(o => o && isAsin(o.asin) && Array.isArray(o.values) && o.values.length === dimensions.length)
+      .map(o => ({ asin: o.asin, values: o.values.map(x => str(x, 80)), image: isImageId(o.image) ? o.image : null }));
+    if (dimensions.length && dimensions.every(Boolean) && options.length) variants = { dimensions, options, choices: variantChoices(dimensions, options, v.choices) };
   }
   return {
     id: raw.asin, title, brand: orNull(raw.brand, 80), price: num(raw.price), listPrice: num(raw.listPrice), rating: num(raw.rating, 5), reviews: num(raw.reviews, 1e9),

@@ -207,14 +207,14 @@
 
   // ---- Product -------------------------------------------------------------------------------
   // Extract a balanced {...} or [...] literal that follows `key` in an inline script, then JSON.parse it.
-  function jsonAfter(html, key, open, from = 0) {
+  function jsonAfter(html, key, open, from = 0, limit = 200000) {
     const at = html.indexOf(key, from);
     if (at < 0) return null;
     const start = html.indexOf(open, at + key.length);
     if (start < 0 || start - at > key.length + 8) return null;
     const close = open === '{' ? '}' : ']';
     let depth = 0, inString = false;
-    for (let i = start; i < html.length && i < start + 200000; i++) {
+    for (let i = start; i < html.length && i < start + limit; i++) {
       const c = html[i];
       if (inString) {
         if (c === '\\') i++;
@@ -286,13 +286,63 @@
       return clip(label || String(key).replace(/_name$/, '').replace(/_/g, ' ').replace(/\w/g, c => c.toUpperCase()), 40);
     });
     if (names.some(name => !name)) return null;
+    const photos = variantPhotos(html, block);
     const options = [];
     for (const [asin, values] of Object.entries(map)) {
       if (!ASIN.test(asin) || !Array.isArray(values) || values.length !== names.length) continue;
-      options.push({ asin, values: values.map(value => clip(value, 80) ?? '') });
-      if (options.length >= 80) break;
+      const option = { asin, values: values.map(value => clip(value, 80) ?? '') };
+      if (photos.has(asin)) option.image = photos.get(asin);
+      options.push(option);
+      if (options.length >= MAX_VARIANTS) break;
     }
-    return options.length > 1 ? { dimensions: names, options } : null;
+    if (options.length <= 1) return null;
+    const ordered = jsonAfter(html, '"variationValues"', '{', html.lastIndexOf('"variationValues"', block) >= nearby ? html.lastIndexOf('"variationValues"', block) : block);
+    const choices = keys.map((key, i) => variantChoices(doc, key, new Set(options.map(o => o.values[i])), ordered?.[key]));
+    return { dimensions: names, options, choices };
+  }
+  const MAX_VARIANTS = 300;
+
+  /**
+   * Each value of one dimension in the order Amazon shows it, with the photo on its tile when the tile has one:
+   * the twister tiles first, then Amazon's own value list. Only values some option has are kept.
+   */
+  function variantChoices(doc, key, known, ordered) {
+    const choices = [];
+    const add = (value, image) => {
+      value = clip(value, 80);
+      const seen = value && choices.find(choice => choice.value === value);
+      if (seen) { seen.image ??= image; return; }
+      if (value && known.has(value) && choices.length < MAX_VARIANTS) choices.push({ value, image: image ?? null });
+    };
+    if (/^[a-z_]{1,40}$/.test(key)) {
+      for (const tile of doc.querySelectorAll(`#inline-twister-expander-content-${key} li, #variation_${key} li`)) {
+        const img = tile.querySelector('img');
+        add(img?.getAttribute('alt') || text(tile.querySelector('.swatch-title-text-display, .swatch-title-text')) || tile.getAttribute('title')?.replace(/^Click to select /, ''), img ? imgId(img) : null);
+      }
+    }
+    if (Array.isArray(ordered)) ordered.forEach(value => typeof value === 'string' && add(value, null));
+    return choices;
+  }
+
+  /**
+   * ASIN → the main photo of that variant, from the image block's per-variant galleries ("colorImages", keyed by
+   * the variant's joined values, and "colorToAsin", which maps the same keys to ASINs). Empty when a page has neither.
+   */
+  function variantPhotos(html, near) {
+    const photos = new Map();
+    const at = html.indexOf('"colorToAsin"', Math.max(0, near - 400000));
+    if (at < 0) return photos;
+    const asins = jsonAfter(html, '"colorToAsin"', '{', at);
+    const galleries = jsonAfter(html, '"colorImages"', '{', at, 3000000);
+    if (!asins || typeof asins !== 'object' || !galleries || typeof galleries !== 'object') return photos;
+    for (const [key, entry] of Object.entries(asins)) {
+      const asin = entry?.asin, gallery = galleries[key];
+      if (!ASIN.test(asin ?? '') || !Array.isArray(gallery) || photos.has(asin)) continue;
+      const photo = gallery.find(image => image?.variant === 'MAIN') ?? gallery[0];
+      const id = imageId(photo?.hiRes) || imageId(photo?.large);
+      if (id) photos.set(asin, id);
+    }
+    return photos;
   }
 
   function productDetails(doc) {
