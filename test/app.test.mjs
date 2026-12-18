@@ -1278,8 +1278,9 @@ test('prefetch warms a product on press, hover, touch and focus, with low priori
   hover(app, link(2), 'touchstart');
   hover(app, link(3), 'focusin');
   // One at a time: each gets its own wait.
-  await app.until(() => productRequests(app).length === 2, 'focus, the newest');
-  await app.until(() => productRequests(app).length === 3, 'then touch');
+  // At least: both can go through between two checks.
+  await app.until(() => productRequests(app).length >= 2, 'focus, the newest');
+  await app.until(() => productRequests(app).length >= 3, 'then touch');
   assert.deepEqual(productRequests(app).slice(1).map(r => r.payload.asin), ['B000000003', 'B000000002']);
   // A hover counts after 120 ms. (Timing checks only count when the machine did not oversleep the short waits.)
   hover(app, link(4), 'pointermove');
@@ -1331,11 +1332,12 @@ const quick = { startMs: 20, gapMs: 5, retryMs: 20 };
 
 test('after a search every result preloads in the background, one at a time, and the hovered one goes next', async t => {
   let active = 0, most = 0;
-  const app = await boardWithCards(6, { product: async ({ asin }) => { most = Math.max(most, ++active); await wait(25); active--; return dtoFor(asin); } }, quick);
+  // Each answer takes 150 ms, so the hover lands while the first preload is still out.
+  const app = await boardWithCards(6, { product: async ({ asin }) => { most = Math.max(most, ++active); await wait(150); active--; return dtoFor(asin); } }, quick);
   t.after(() => app.dom.window.close());
-  await app.until(() => productRequests(app).length === 1, 'background preloading starts');
+  await app.until(() => productRequests(app).length >= 1, 'background preloading starts');
   hover(app, link(5), 'pointerdown');
-  for (let n = 2; n <= 6; n++) await app.until(() => productRequests(app).length >= n, `result ${n}`); // one at a time: a wait each
+  for (let n = 2; n <= 6; n++) await app.until(() => productRequests(app).length >= n, `result ${n}`); // one at a time: a wait each (each under 1 s)
   assert.deepEqual(productRequests(app).map(r => r.payload.asin), ['B000000001', 'B000000005', 'B000000002', 'B000000003', 'B000000004', 'B000000006']);
   assert.ok(productRequests(app).every(r => r.payload.priority === 'low'));
   assert.equal(most, 1, 'never two at once');
@@ -1479,12 +1481,14 @@ test('background preloading retries when busy, stops when Amazon asks for a chec
   assert.equal(productRequests(checked).length, 1, 'nor on intent');
   assert.equal(checked.q('#toast').classList.contains('visible'), false, 'silent');
 
-  const left = await boardWithCards(4, { product: async ({ asin }) => { await wait(25); return dtoFor(asin); } }, quick);
+  const left = await boardWithCards(4, { product: async ({ asin }) => { await wait(60); return dtoFor(asin); } }, quick);
   t.after(() => left.dom.window.close());
-  await left.until(() => productRequests(left).length === 1, 'first preload');
+  await left.until(() => productRequests(left).length >= 1, 'first preload');
   await left.navigate('/lists');
-  await wait(120);
-  assert.equal(productRequests(left).length, 1, 'leaving the results stops the queue');
+  const sent = productRequests(left).length;
+  await wait(200);
+  assert.equal(productRequests(left).length, sent, 'leaving the results stops the queue');
+  assert.ok(sent < 4, 'it had not finished before leaving');
 });
 
 test('visiting a product that is being prefetched reuses the request in flight', async t => {
