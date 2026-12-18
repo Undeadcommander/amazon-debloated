@@ -10,6 +10,7 @@ import * as dataModule from '../public/data.js';
 import * as guideModule from '../public/guide.js';
 import * as formsModule from '../public/forms.js';
 import * as searchModule from '../public/search.js';
+import * as zoomModule from '../public/zoom.js';
 import { fakeIDB } from './fixtures/fake-idb.mjs';
 import { fakeD1 } from './fixtures/fake-d1.mjs';
 import { handle } from '../server/api.js';
@@ -54,6 +55,7 @@ async function boot(savedState, { bridge, idb, now, fetch, before, userAgent, in
   w.__forms = formsModule;
   w.__search = { createSearchExtras: (app, shown) => searchModule.createSearchExtras({ ...app, win: w }, shown) };
   w.__searchLoad = () => Promise.resolve(searchReady).then(() => w.__search);
+  w.__zoom = { createZoom: app => zoomModule.createZoom({ ...app, win: w }) };
   w.__data = { createDataTools: app => dataModule.createDataTools(Object.create(app, { win: { value: w } })) }; // keeps app's state getter/setter live
   w.__bridge = { createBridge: win => createBridge(win, { pingTimeout: 40 }) };
   const source = (await readFile(new URL('../public/app.js', import.meta.url), 'utf8'))
@@ -64,7 +66,8 @@ async function boot(savedState, { bridge, idb, now, fetch, before, userAgent, in
     .replace("import('./data.js')", 'Promise.resolve(window.__data)')
     .replace("import('./guide.js')", 'Promise.resolve(window.__guide)')
     .replace("import('./forms.js')", 'Promise.resolve(window.__forms)')
-    .replace("import('./search.js')", 'window.__searchLoad()');
+    .replace("import('./search.js')", 'window.__searchLoad()')
+    .replace("import('./zoom.js')", 'Promise.resolve(window.__zoom)');
   w.eval(await readFile(new URL('../public/account.js', import.meta.url), 'utf8')); // a classic script right after the header
   w.eval(source);
   const q = selector => w.document.querySelector(selector);
@@ -722,6 +725,32 @@ test('a product page renders instantly from search data, then hydrates with the 
   assert.equal(app.q('#gallery-main img').src, 'https://m.media-amazon.com/images/I/81AAAAAA11._AC_SL1000_.jpg');
   assert.equal(app.q('.thumb-btn[data-index="1"]').getAttribute('aria-pressed'), 'true');
   assert.equal(app.q('.thumb-btn[data-index="0"]').getAttribute('aria-pressed'), 'false');
+  // Zoom: the main photo opens a full-screen viewer on the photo it shows; moving through photos there moves
+  // the page's gallery too, and closing the viewer leaves the shared dialog as it was.
+  await app.until(() => { app.click('#gallery-main .zoom-open'); return app.q('dialog.viewer[open]'); }, 'the image viewer');
+  assert.equal(app.q('#dialog-title').textContent, 'Image 2 of 3');
+  assert.equal(app.q('.viewer-img').src, 'https://m.media-amazon.com/images/I/81AAAAAA11._AC_SL1000_.jpg');
+  assert.equal(app.qa('.viewer-thumb').length, 3);
+  app.click('[data-viewer="next"]');
+  assert.equal(app.q('#dialog-title').textContent, 'Image 3 of 3');
+  assert.equal(app.q('#gallery-main img').src, 'https://m.media-amazon.com/images/I/91BBBBBB22._AC_SL1000_.jpg');
+  assert.equal(app.q('.gallery .thumb-btn[data-index="2"]').getAttribute('aria-pressed'), 'true');
+  app.key('.viewer-stage', 'ArrowRight');
+  assert.equal(app.q('#dialog-title').textContent, 'Image 1 of 3');
+  // Browser shortcuts (Ctrl/⌘ + for page zoom) pass through; a plain + zooms the photo.
+  const shortcut = new app.w.KeyboardEvent('keydown', { key: '+', ctrlKey: true, bubbles: true, cancelable: true });
+  app.q('.viewer-stage').dispatchEvent(shortcut);
+  assert.equal(shortcut.defaultPrevented, false);
+  assert.equal(app.q('.viewer-stage').dataset.zoomed, 'false');
+  app.key('.viewer-stage', '+');
+  assert.equal(app.q('.viewer-stage').dataset.zoomed, 'true');
+  app.key('.viewer-stage', '0');
+  assert.equal(app.q('.viewer-stage').dataset.zoomed, 'false');
+  // Another dialog taking over the shared <dialog> (sync can do this) drops the viewer's layout and keys at once.
+  app.click('[data-action="about"]');
+  await app.until(() => !app.q('.viewer-stage') && !app.q('dialog').classList.contains('viewer'), 'the viewer to step aside');
+  app.q('dialog').close();
+  assert.equal(app.q('dialog').classList.contains('viewer'), false);
   // Variants: one select per dimension; choosing a value navigates to the best-matching option.
   const selects = app.qa('select[data-variant]');
   assert.deepEqual(selects.map(s => s.value), ['Red', 'S']);

@@ -256,3 +256,31 @@ test('low-priority prefetches use cache/in-flight, fail fast with busy when busy
   assert.deepEqual(await lowP, { ok: false, error: 'busy' });
   assert.deepEqual(await normalP, { ok: true, data: { asin: 'B000000006', title: 'Six' } });
 });
+
+test('prefetches never make a person wait: two clicks get slots even while a prefetch is running', async () => {
+  const pending = [];
+  const helper = launchWorker({ data: (kind, params) => new Promise(resolve => pending.push({ params, resolve })) });
+  const tick = () => new Promise(resolve => setTimeout(resolve, 10));
+  const low = helper.send(request('product', { asin: 'B000000001', priority: 'low' }), bare);
+  await tick();
+  assert.equal(pending.length, 1);
+  // Only one prefetch at a time: a second is refused at once rather than taking a person's slot.
+  assert.deepEqual(await helper.send(request('product', { asin: 'B000000009', priority: 'low' }), bare), { ok: false, error: 'busy' });
+
+  const click = helper.send(request('product', { asin: 'B000000003' }), bare);
+  const second = helper.send(request('product', { asin: 'B000000004' }), bare);
+  await tick();
+  assert.deepEqual(pending.map(entry => entry.params.asin), ['B000000001', 'B000000003', 'B000000004'], 'both clicks start at once');
+
+  // A third click waits for one of the two clicks (people's requests keep two pages in flight).
+  const third = helper.send(request('product', { asin: 'B000000005' }), bare);
+  await tick();
+  assert.equal(pending.length, 3);
+  pending[1].resolve({ asin: 'B000000003', title: 'Three' });
+  await click;
+  await tick();
+  assert.equal(pending.length, 4, 'the waiting click takes the freed slot');
+
+  for (const [i, entry] of pending.entries()) if (i !== 1) entry.resolve({ asin: entry.params.asin, title: 'x' });
+  for (const reply of await Promise.all([low, second, third])) assert.equal(reply.ok, true);
+});

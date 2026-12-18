@@ -110,42 +110,72 @@
     }
   }
 
+  // Amazon wants a person (robot check, sign-in, throttling): more requests now would only deepen the block.
+  class AmazonBlock extends Error {}
+  const blockedStatus = status => status === 503 || status === 429;
+
+  // Sign-in, captcha, and the 200-status "Click the button below to continue shopping" page (a validateCaptcha form).
+  function needsAttention(page) {
+    return Boolean(page.querySelector('#ap_email, #signInSubmit, #captchacharacters, form[action*="validateCaptcha"]'));
+  }
+
+  // Error messages from here are shown to the person, so they say what Amazon actually did.
   async function readPage(url, acceptsPath, stopWhen) {
-    const response = await amazonFetch(url);
+    let response;
+    try {
+      response = await amazonFetch(url);
+    } catch (error) {
+      throw new Error(error?.name === 'TimeoutError' ? 'Amazon took too long to answer'
+        : 'Amazon redirected or blocked the request');
+    }
     if (!response.ok) {
       await response.body?.cancel?.().catch(() => {});
-      throw new Error('Amazon page unavailable');
+      throw new (blockedStatus(response.status) ? AmazonBlock : Error)(`Amazon answered with HTTP ${response.status}`);
     }
     const finalUrl = new URL(response.url);
     if (finalUrl.origin !== origin || !acceptsPath(finalUrl.pathname)) {
       await response.body?.cancel?.().catch(() => {});
-      throw new Error('Unexpected Amazon page');
+      throw new Error('Amazon returned a different page');
     }
-    const page = new DOMParser().parseFromString(await readHtml(response, stopWhen), 'text/html');
-    if (page.querySelector('#ap_email, #signInSubmit, #captchacharacters')) throw new Error('Amazon needs attention');
+    const html = await readHtml(response, stopWhen);
+    // Akamai's bm-verify interstitial is a script-only page, so check the markup as the worker's detectBlock does.
+    if (/bm-verify|\/_sec\/verify|validateCaptcha|opfcaptcha/.test(html)) throw new AmazonBlock('Amazon asked for a verification');
+    const page = new DOMParser().parseFromString(html, 'text/html');
+    if (needsAttention(page)) throw new AmazonBlock('Amazon asked for a sign-in or verification');
     return page;
   }
 
-  async function readCart() {
-    const page = await readPage(cartUrl, path => cartPaths.has(path));
+  // Totals the active cart lines of the ASINs being transferred. Lines for other products are skipped
+  // rather than validated: a signed-in cart can hold lines Bare can't read (bundles, gift cards,
+  // unavailable items), and those must not block a transfer that doesn't touch them.
+  function cartQuantities(page, ids) {
+    if (needsAttention(page)) throw new AmazonBlock('Amazon asked for a sign-in or verification');
     const active = page.querySelector('#sc-active-cart');
     const rows = active?.querySelectorAll('[data-itemtype="active"]') ?? [];
     if (!rows.length) {
       if (page.querySelector('#sc-empty-cart')) return new Map();
-      throw new Error('Could not identify the Amazon cart contents');
+      throw new Error('Amazon’s cart page wasn’t recognized');
     }
-    if (!page.querySelector('#activeCartViewForm')) throw new Error('Could not identify the Amazon cart form');
     const quantities = new Map();
     for (const row of rows) {
       const { asin, quantity } = row.dataset;
+      if (!ids.has(asin)) continue;
       const count = Number(quantity);
       const total = (quantities.get(asin) ?? 0) + count;
-      if (!asinPattern.test(asin) || !/^\d+$/.test(quantity) || count < 1 || !Number.isSafeInteger(total)) {
-        throw new Error('Could not read an active Amazon cart line');
+      if (!/^\d+$/.test(quantity ?? '') || count < 1 || !Number.isSafeInteger(total)) {
+        throw new Error(`Amazon’s cart line for ${asin} wasn’t readable`);
       }
       quantities.set(asin, total);
     }
     return quantities;
+  }
+
+  function isCartPage(page) {
+    return Boolean(page.querySelector('#sc-active-cart, #sc-empty-cart'));
+  }
+
+  async function readCart(ids) {
+    return cartQuantities(await readPage(cartUrl, path => cartPaths.has(path)), ids);
   }
 
   function isSubscribeNode(node) {
@@ -166,8 +196,8 @@
     let page;
     try {
       page = await readPage(productUrl, path => path === productPath || path.startsWith(`${productPath}/ref=`), cartFormCutoff());
-    } catch {
-      throw new Error('Could not read the Amazon listing.');
+    } catch (error) {
+      throw new (error instanceof AmazonBlock ? AmazonBlock : Error)(`Could not read the Amazon listing: ${error.message}.`);
     }
 
     const candidates = [...page.querySelectorAll('#add-to-cart-button, input[name="submit.add-to-cart"]')];
@@ -218,13 +248,16 @@
     return { url: `${origin}${endpoint.pathname}`, body };
   }
 
-  async function transfer(view, items) {
+  // current: this tab's freshly loaded cart, usable as the baseline when no other transfer ran since it
+  // loaded. Reading it saves a request, and a real page load gets through where a background fetch may not.
+  async function transfer(view, items, current) {
     view.status.textContent = 'Checking your existing Amazon cart…';
+    const ids = new Set(items.map(item => item.id));
     let baseline;
     try {
-      baseline = await readCart();
-    } catch {
-      return report(view, 'Bare couldn’t read your Amazon cart. Nothing was submitted. Check Amazon for a sign-in or verification prompt.',
+      baseline = current && isCartPage(current) ? cartQuantities(current, ids) : await readCart(ids);
+    } catch (error) {
+      return report(view, `Bare couldn’t read your Amazon cart (${error.message}). Nothing was submitted. Check Amazon for a sign-in or verification prompt.`,
         items.map(item => ({ ...item, reason: 'Not submitted.' })));
     }
 
@@ -232,15 +265,22 @@
       ? `Preparing ${items.length} items from Amazon…`
       : 'Preparing item from Amazon…';
     const prepared = new Array(items.length);
+    const stopped = 'Not submitted: Amazon asked for a sign-in or verification. Open Amazon, then try again.';
+    let blocked = false;
     let cursor = 0;
     const concurrency = Math.min(3, items.length);
     await Promise.all(Array.from({ length: concurrency }, async () => {
       while (cursor < items.length) {
         const index = cursor++;
         const item = items[index];
+        if (blocked) {
+          prepared[index] = { item, error: stopped };
+          continue;
+        }
         try {
           prepared[index] = { item, request: await prepareItem(item) };
         } catch (error) {
+          if (error instanceof AmazonBlock) blocked = true;
           prepared[index] = { item, error: error.message };
         }
       }
@@ -249,14 +289,15 @@
     const outcomes = [];
     for (const [index, entry] of prepared.entries()) {
       const { item, request, error } = entry;
-      if (error) {
-        outcomes.push({ ...item, submitted: false, reason: error });
+      if (error || blocked) {
+        outcomes.push({ ...item, submitted: false, reason: error ?? stopped });
         continue;
       }
       view.status.textContent = `Adding item ${index + 1} of ${items.length} to Amazon…`;
       let reason = 'Amazon did not show the full requested increase.';
       try {
         const response = await amazonFetch(request.url, { method: 'POST', body: request.body, redirect: 'manual' });
+        if (blockedStatus(response.status)) blocked = true;
         if (!response.ok) reason = 'Amazon did not confirm the add request.';
       } catch {
         reason = 'The add request did not complete; check the cart before adding manually.';
@@ -267,9 +308,9 @@
     view.status.textContent = 'Verifying quantities in your Amazon cart…';
     let final;
     try {
-      final = await readCart();
-    } catch {
-      return report(view, 'Bare couldn’t verify the updated Amazon cart. Check Amazon for a sign-in or verification prompt, and review your cart before adding manually.',
+      final = await readCart(ids);
+    } catch (error) {
+      return report(view, `Bare couldn’t verify the updated Amazon cart (${error.message}). Check Amazon for a sign-in or verification prompt, and review your cart before adding manually.`,
         outcomes.map(item => item.submitted ? { ...item, reason: 'The result of the add request is unknown.' } : item));
     }
 
@@ -294,19 +335,62 @@
     !Number.isSafeInteger(item.quantity) || item.quantity < 1) ||
     new Set(items.map(item => item.id)).size !== items.length) return;
 
+  // A Web Lock is held until the promise its callback returns settles. In Firefox, a content script's
+  // navigator.locks can't read the promise its callback returns ("Permission denied to access property
+  // 'then'"), so the request fails at once and the lock is dropped. There, call the page's own lock manager
+  // with page-made options and an exported callback that returns a page-made promise.
+  function requestLock(name, { ifAvailable = false, timeout }, callback) {
+    const page = window.wrappedJSObject;
+    if (!page?.navigator?.locks || typeof exportFunction !== 'function' || typeof cloneInto !== 'function') {
+      return navigator.locks.request(name, timeout ? { signal: AbortSignal.timeout(timeout) } : { ifAvailable }, callback);
+    }
+    const options = cloneInto({ ifAvailable }, page);
+    if (timeout) options.signal = page.AbortSignal.timeout(timeout);
+    return page.navigator.locks.request(name, options, exportFunction(lock => {
+      const task = callback(lock);
+      return task ? new page.Promise(exportFunction(resolve => { task.then(() => resolve(), () => resolve()); }, page)) : null;
+    }, page));
+  }
+
+  // Runs one transfer at a time across this browser's Amazon tabs.
+  // This tab's cart page is a fresh baseline only if no transfer (in any Amazon tab) finished after it loaded:
+  // one that ran between this page's load and this tab taking the lock has already changed the cart.
+  const DONE_KEY = 'bare-cart-transfer-done';
+  const loadedFresh = () => {
+    try { return !(Number(localStorage.getItem(DONE_KEY)) >= performance.timeOrigin); } catch { return false; }
+  };
+  const markDone = () => { try { localStorage.setItem(DONE_KEY, String(Date.now())); } catch { /* baselines are re-read */ } };
+
+  async function exclusive(run) {
+    if (!navigator.locks) return run(loadedFresh() ? document : null).finally(markDone);
+    let task = null;
+    const request = async (options, fresh) => {
+      try {
+        // One run per tab, however often the callback is called: in Firefox the page's own scripts could wrap
+        // the page's navigator.locks.request that requestLock uses there.
+        await requestLock('bare-amazon-cart-transfer', options, lock => lock && !task
+          ? (task = run(fresh && loadedFresh() ? document : null).finally(markDone)) : null);
+      } catch (error) {
+        // The transfer reports its own outcome; a lock failure after it started is not one.
+        if (!task) throw error;
+      }
+    };
+    await request({ ifAvailable: true }, true);
+    if (!task) {
+      // Another tab's transfer may change the cart while this one waits, so re-read it afterwards.
+      view.status.textContent = 'Waiting for access to your Amazon cart…';
+      await request({ timeout: 60000 }, false);
+    }
+    return task;
+  }
+
   const view = overlay();
   let started = false;
   try {
-    const run = () => {
+    await exclusive(current => {
       started = true;
-      return transfer(view, items);
-    };
-    if (navigator.locks) {
-      view.status.textContent = 'Waiting for access to your Amazon cart…';
-      await navigator.locks.request('bare-amazon-cart-transfer', { signal: AbortSignal.timeout(60000) }, run);
-    } else {
-      await run();
-    }
+      return transfer(view, items, current);
+    });
   } catch {
     report(view, started ? 'Bare couldn’t finish the transfer. Review your Amazon cart before adding manually.' :
       'Bare couldn’t access your Amazon cart. Nothing was submitted.', items.map(item => ({ ...item,

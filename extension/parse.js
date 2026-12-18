@@ -243,20 +243,22 @@
     const push = (label, value) => {
       label = clip(label?.replace(/[:‎‏]/g, ''), 60);
       value = clip(value?.replace(/\s*See more$/, '').replace(/[‎‏]/g, ''), 300);
-      if (label && value && !rows.some(([existing]) => existing === label) && rows.length < 12) rows.push([label, value]);
+      if (label && value && !/customer reviews|best sellers rank/i.test(label) && !rows.some(([existing]) => existing === label) &&
+          rows.length < 12) rows.push([label, value]);
     };
     for (const row of doc.querySelectorAll('#productOverview_feature_div tr')) {
       const cells = row.querySelectorAll('td');
       if (cells.length >= 2) push(text(cells[0]), text(cells[1]));
     }
-    for (const row of doc.querySelectorAll('#productDetails_techSpec_section_1 tr, #productDetails_detailBullets_sections1 tr')) {
+    // Most listings now put their specs in #prodDetails expander tables, which carry no section ids.
+    for (const row of doc.querySelectorAll('#productDetails_techSpec_section_1 tr, #productDetails_detailBullets_sections1 tr, #prodDetails table.prodDetTable tr')) {
       push(text(row.querySelector('th')), text(row.querySelector('td')));
     }
     for (const item of doc.querySelectorAll('#detailBullets_feature_div li')) {
       const spans = item.querySelectorAll('.a-list-item > span');
       if (spans.length >= 2) push(text(spans[0]), text(spans[1]));
     }
-    return rows.filter(([label]) => !/customer reviews|best sellers rank/i.test(label));
+    return rows;
   }
 
   function isSubscribeNode(node) {
@@ -357,14 +359,16 @@
     };
   }
 
-  // Product pages are ~2 MB, but everything parseProduct needs sits in the first 60–75%: the buy box,
-  // gallery data, overview, twister, bullets, then the detail specs. Customer reviews follow the specs, so
-  // either one marks the end. Returns a check for the growing HTML that says when to stop downloading:
-  // once all three groups have appeared, plus a margin so the last sections close. Pages missing any
-  // group are read to the end, so unusual layouts lose nothing.
-  const PRODUCT_MARKERS = [['id="feature-bullets"', 'id="productFactsDesktopExpander"'], ["'colorImages'"],
+  // Product pages are 2–3 MB, but everything parseProduct needs sits in the first 55–65%: the buy box,
+  // gallery data, overview, twister, bullets, then the detail specs. "Important information" and then customer
+  // reviews follow the specs, so any of them marks the end. Returns a check for the growing HTML that says when
+  // to stop downloading: once all three groups have appeared, plus a margin so the last sections close. Pages
+  // missing any group are read to the end, so unusual layouts lose nothing. Books have no bullets, so the
+  // overview (next to them on every layout) stands in for the first group.
+  const PRODUCT_MARKERS = [['id="feature-bullets"', 'id="productFactsDesktopExpander"', 'id="productOverview_feature_div"'],
+    ["'colorImages'"],
     ['id="detailBullets_feature_div"', 'id="productDetails_techSpec_section_1"', 'id="productDetails_detailBullets_sections1"',
-      'id="customer-reviews_feature_div"']];
+      'id="importantInformation_feature_div"', 'id="customer-reviews_feature_div"']];
   const PRODUCT_MARGIN = 128 * 1024;
   function productCutoff() {
     const found = PRODUCT_MARKERS.map(() => -1);

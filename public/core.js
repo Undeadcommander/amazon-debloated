@@ -29,7 +29,7 @@ export function amazonSearchUrl(query, rh = '') {
   return `https://www.amazon.com/s?${params}`;
 }
 
-const IMAGE_SIZES = { card: '_AC_UL320_', card2x: '_AC_UL640_', detail: '_AC_SL1000_', thumb: '_AC_US100_' };
+const IMAGE_SIZES = { card: '_AC_UL320_', card2x: '_AC_UL640_', detail: '_AC_SL1000_', zoom: '_AC_SL1500_', thumb: '_AC_US100_' };
 /** Builds an Amazon image URL from a validated ImageId. Raw URLs are never accepted. */
 export function imageUrl(id, kind = 'card') {
   return isImageId(id) && IMAGE_SIZES[kind] ? `https://m.media-amazon.com/images/I/${id}.${IMAGE_SIZES[kind]}.jpg` : null;

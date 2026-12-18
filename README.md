@@ -86,6 +86,7 @@ Tests cover the parsers (against trimmed snapshots of live Amazon pages), the ex
 | `public/index.html` | App shell, meta CSP, accessible navigation |
 | `public/app.js` | Hash routes, live search, product pages, lists, cart |
 | `public/search.js` | Search filters and next-page preload (loaded when a search starts) |
+| `public/zoom.js` | Product image zoom: hover magnifier and full-screen viewer (loaded with a product's photos) |
 | `public/bridge.js` | Page-side client for the Bare Bridge protocol |
 | `public/core.js` | Validation, state normalization, and cart logic |
 | `public/styles.css`, `public/theme.js` | Responsive UI and System/Light/Dark/Sand/Ocean themes |

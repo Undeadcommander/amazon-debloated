@@ -85,15 +85,20 @@ async function acquire(name) {
   await new Promise(resolve => setTimeout(resolve, wait));
 }
 
-let active = 0;
+// Two Amazon pages at a time for what a person asked for. At most one prefetch (low priority) runs, only when a
+// slot is free and nobody waits, and a person's request may take a third slot while it does, so a prefetch never
+// makes a click wait. Amazon sees at most three pages in flight, still inside the token bucket.
+let active = 0, activeLow = 0;
 const waiting = [];
-async function limit(task) {
-  // A finished task hands its slot straight to the next waiter, so newcomers can't jump the queue.
-  if (active >= 2) await new Promise(resolve => waiting.push(resolve));
-  else active++;
+const roomFor = () => active - activeLow < 2 && active < 3;
+async function limit(task, low = false) {
+  // Waiters are always people's requests and are served first in, first out; newcomers can't jump the queue.
+  if (!low && (waiting.length || !roomFor())) await new Promise(resolve => waiting.push(resolve));
+  else { active++; if (low) activeLow++; }
   try { return await task(); } finally {
-    const next = waiting.shift();
-    if (next) next(); else active--;
+    active--;
+    if (low) activeLow--;
+    while (waiting.length && roomFor()) { active++; waiting.shift()(); }
   }
 }
 
@@ -212,7 +217,7 @@ async function amazonPage(kind, params, priority = 'normal') {
     if (priority === 'low') {
       // Prefetches never queue, never take the last burst token, and fail fast without tripping the breaker.
       const bucket = refill('page');
-      if (active >= 2 || waiting.length > 0 || bucket.tokens < 2) throw new BridgeError('busy');
+      if (activeLow >= 1 || active >= 2 || waiting.length > 0 || bucket.tokens < 2) throw new BridgeError('busy');
       bucket.tokens -= 1;
     } else {
       await acquire('page');
@@ -228,7 +233,7 @@ async function amazonPage(kind, params, priority = 'normal') {
         recordResult(error.code);
         throw error;
       }
-    });
+    }, priority === 'low');
   })().finally(() => {
     if (inflight.get(key)?.promise === job) inflight.delete(key);
   });

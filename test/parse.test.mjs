@@ -161,6 +161,27 @@ test('buyable is false for Subscribe & Save-only listings and true when a one-ti
   assert.equal(parseProduct(documentOf(both), both, 'B000000001').buyable, true);
 });
 
+test('product details include the #prodDetails expander tables most listings now use', () => {
+  const row = (label, value) => `<tr><th class="a-color-secondary a-size-base prodDetSectionEntry">${label}</th><td class="a-size-base prodDetAttrValue">‎${value}</td></tr>`;
+  const html = `<html><body><span id="productTitle">Cordless drill</span><div id="prodDetails">
+    <table class="a-keyvalue prodDetTable">${row('Voltage', '20 Volts')}${row('Brand Name', 'DEKOPRO')}${row('Customer Reviews', '4.5 out of 5 stars')}</table>
+    <table id="productDetails_feedback_sections" class="a-keyvalue prodDetTable"></table>
+    <table class="a-keyvalue prodDetTable">${row('Best Sellers Rank', '#1 in Tools')}${row('Item Weight', '12.47 pounds')}${row('Voltage', '18 Volts')}</table>
+  </div></body></html>`;
+  assert.deepEqual(parseProduct(documentOf(html), html, 'B0CJ2S6ZTG').details,
+    [['Voltage', '20 Volts'], ['Brand Name', 'DEKOPRO'], ['Item Weight', '12.47 pounds']]);
+});
+
+test('productCutoff stops after "Important information" and accepts the overview on pages without bullets', () => {
+  const margin = '<!-- section -->'.repeat(9000); // > 128 KB
+  const book = `<div id="productOverview_feature_div"></div><script>'colorImages': {}</script><div id="importantInformation_feature_div"></div>`;
+  const cutoff = productCutoff();
+  assert.equal(cutoff(book), false, 'waits for the margin after the last marker');
+  assert.equal(cutoff(book + margin), true);
+  const noGallery = productCutoff();
+  assert.equal(noGallery('<div id="feature-bullets"></div><div id="importantInformation_feature_div"></div>' + margin), false);
+});
+
 test('productCutoff and BareData stop streaming product HTML early without losing fields', async () => {
   const cutoff = productCutoff();
   assert.equal(cutoff('<div id="feature-bullets"></div>'), false);

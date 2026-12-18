@@ -36,7 +36,7 @@ let sponsoredFor = '';
 let viewItems = new Map();
 let lastResults = null; // [result, { q, page, sort, rh }]
 let backHref = '#/';
-let currentProduct = null;
+let currentProduct = null, zoomLoad;
 let suggest = { items: [], active: -1, seq: 0, timer: 0 };
 let syncTimer;
 let painted = {};
@@ -362,7 +362,7 @@ function productHtml(p, status) {
   const statusHtml = !status ? '' : status.sync != null ? '' : status.loading ? '<p class="status loading" role="status"><span class="spinner" aria-hidden="true"></span> Getting the latest from Amazon…</p>' : status.setup ? setupPrompt('Photos, details and live prices need the free Bare Bridge extension. What you saved still works.') : errorBlock(status.error, openUrl);
   const image = p.images[0] ?? null;
   return `<a class="back" href="${esc(backHref)}">← ${backHref.startsWith('#/search') ? 'Results' : 'Browse products'}</a>${statusHtml}
-  <section class="detail"><div class="gallery"><div class="${artClass(image)}" id="gallery-main">${image ? thumbBig(image, p.title) : thumb(null)}</div>${p.images.length > 1 ? `<div class="thumbs" role="group" aria-label="Product images">${p.images.map((img, i) => `<button class="thumb-btn" data-action="gallery" data-index="${i}" aria-label="Image ${i + 1} of ${p.images.length}" aria-pressed="${i === 0}">${thumb(img, 'thumb')}</button>`).join('')}</div>` : ''}</div>
+  <section class="detail"><div class="gallery"><div class="${artClass(image)}" id="gallery-main">${image ? `<button class="zoom-open" aria-label="View larger image">${thumbBig(image, p.title)}</button>` : thumb(null)}</div>${p.images.length > 1 ? `<div class="thumbs" role="group" aria-label="Product images">${p.images.map((img, i) => `<button class="thumb-btn" data-action="gallery" data-index="${i}" aria-label="Image ${i + 1} of ${p.images.length}" aria-pressed="${i === 0}">${thumb(img, 'thumb')}</button>`).join('')}</div>` : ''}</div>
   <div class="detail-info">${p.breadcrumbs.length ? `<p class="crumbs">${p.breadcrumbs.map(esc).join(' › ')}</p>` : ''}<span class="eyebrow muted">${esc(p.brand || 'Amazon US')}</span><h1>${esc(p.title)}</h1>${ratingHtml(p)}
   <div class="price-row">${priceHtml(p, mine && p.buyable === null && p.price != null ? 'Price when saved' : '', 'big')}${p.coupon ? `<span class="coupon">${esc(p.coupon)}</span>` : ''}</div><p id="sync" class="sync" role="status">${esc(status?.sync ?? '')}</p>
   ${p.availability ? `<p class="stock">${esc(p.availability)}</p>` : ''}${variantsHtml(p)}
@@ -382,6 +382,7 @@ function thumbBig(image, title) {
 
 function paintProduct(p, status) {
   currentProduct = p;
+  if (p.images.length) zoomLoad ??= import('./zoom.js').then(m => m.createZoom({ main, dialog, openDialog, product: () => currentProduct }), () => zoomLoad = null);
   const active = document.activeElement;
   const selector = active && active !== main && main.contains(active) ? (active.dataset.action ? `[data-action="${active.dataset.action}"]${active.dataset.id ? `[data-id="${active.dataset.id}"]` : ''}` : '') : '';
   main.innerHTML = productHtml(p, status);

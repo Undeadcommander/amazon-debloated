@@ -36,13 +36,14 @@ const listing = (id, { action = `${add}?tag=not-bare-20`, quantities = [1, 2, 3]
 
 const page = (html, url) => ({ url, ok: true, text: async () => html });
 
-async function boot(t, { value, url = cart, fetchMock, lock } = {}) {
+async function boot(t, { value, url = cart, html = '<main>Amazon cart</main>', fetchMock, lock, stored = {} } = {}) {
   const errors = [];
   const virtualConsole = new VirtualConsole();
   virtualConsole.on('jsdomError', error => errors.push(error));
-  const dom = new JSDOM('<main>Amazon cart</main>', { url, runScripts: 'outside-only', virtualConsole });
+  const dom = new JSDOM(html, { url, runScripts: 'outside-only', virtualConsole });
   t.after(() => dom.window.close());
   const { window } = dom;
+  for (const [key, item] of Object.entries(stored)) window.localStorage.setItem(key, item);
   const calls = [];
   const messages = [];
   window.chrome = { runtime: { async sendMessage(message) { messages.push({ ...message }); return value; } } };
@@ -76,7 +77,7 @@ test('posts native quantities once, preserves existing cart quantities, and refr
   const locks = [];
   const result = await boot(t, {
     value: job([notebook, 2], [charger, 3]),
-    lock: async (name, options, callback) => { locks.push([name, options.signal.aborted]); await callback(); },
+    lock: async (name, options, callback) => { locks.push([name, JSON.stringify(options)]); return callback({ name }); },
     fetchMock(url, options) {
       if (url === cart) {
         return page(reads++ ? cartPage([notebook, 1], [notebook, 4], [unrelated, 7], [charger, 3]) :
@@ -89,7 +90,7 @@ test('posts native quantities once, preserves existing cart quantities, and refr
     },
   });
   assert.deepEqual(result.messages, [{ type: 'bare-cart:claim' }]);
-  assert.deepEqual(locks, [['bare-amazon-cart-transfer', false]]);
+  assert.deepEqual(locks, [['bare-amazon-cart-transfer', '{"ifAvailable":true}']]);
   assert.deepEqual(result.calls.map(call => call.url), [cart, `${origin}/dp/${notebook}`, `${origin}/dp/${charger}`, add, add, cart]);
   for (const call of result.calls) {
     assert.equal(call.mode, 'same-origin');
@@ -155,6 +156,129 @@ test('rejects non-cart endpoints and mismatched or buy-now forms without posting
       assert.deepEqual(result.errors, []);
     });
   }
+});
+
+test('reads the baseline from the freshly loaded cart page and skips unrelated lines it cannot read', async t => {
+  const odd = '<div data-itemtype="active" data-asin="GIFTCARD" data-quantity=""></div>' +
+    `<div data-itemtype="active" data-asin="${unrelated}"></div>`;
+  const result = await boot(t, {
+    value: job([notebook, 1]),
+    html: `<form id="activeCartViewForm"><div id="sc-active-cart">${row([notebook, 1])}${odd}</div></form>`,
+    lock: async (name, options, callback) => callback({ name }),
+    fetchMock(url, options) {
+      if (url === cart) return page(`<div id="sc-active-cart">${row([notebook, 2])}${odd}</div>`, url);
+      if (options.method === 'POST') return { ok: true };
+      return page(listing(notebook), url);
+    },
+  });
+  assert.deepEqual(result.calls.map(call => call.url), [`${origin}/dp/${notebook}`, add, cart]);
+  assert.match(result.status, /all requested quantities verified/i);
+});
+
+test('re-reads the cart instead of trusting the loaded page after waiting for another transfer', async t => {
+  let reads = 0;
+  const result = await boot(t, {
+    value: job([notebook, 1]),
+    html: `<div id="sc-active-cart">${row([notebook, 1])}</div>`,
+    lock: async (name, options, callback) => callback(options.ifAvailable ? null : { name }),
+    fetchMock(url, options) {
+      if (url === cart) return page(`<div id="sc-active-cart">${row([notebook, reads++ ? 3 : 2])}</div>`, url);
+      if (options.method === 'POST') return { ok: true };
+      return page(listing(notebook), url);
+    },
+  });
+  assert.deepEqual(result.calls.map(call => call.url), [cart, `${origin}/dp/${notebook}`, add, cart]);
+  assert.match(result.status, /all requested quantities verified/i);
+});
+
+test('finishes without a false error when the lock request fails after starting the transfer (Firefox)', async t => {
+  let reads = 0;
+  const result = await boot(t, {
+    value: job([notebook, 1]),
+    // Firefox's page-owned lock manager can't read a content-script promise and rejects at once.
+    lock: async (name, options, callback) => { callback({ name }); throw new Error('Permission denied to access property "then"'); },
+    fetchMock(url, options) {
+      if (url === cart) return page(cartPage([notebook, reads++ ? 2 : 1]), url);
+      if (options.method === 'POST') return { ok: true };
+      return page(listing(notebook), url);
+    },
+  });
+  assert.match(result.status, /all requested quantities verified/i);
+  assert.equal(result.panel.querySelector('li'), null);
+});
+
+test('stops requesting listings and posting once Amazon starts asking for verification', async t => {
+  const ids = ['B000000001', 'B000000002', 'B000000003', 'B000000004', 'B000000005', 'B000000006'];
+  const result = await boot(t, {
+    value: job(...ids.map(id => [id, 1])),
+    async fetchMock(url, options) {
+      if (url === cart) return page(cartPage(), url);
+      if (options.method === 'POST') return { ok: true };
+      if (url.endsWith(ids[0])) return { url, ok: false, status: 503 };
+      await new Promise(resolve => setTimeout(resolve, 10));
+      return page(listing(url.slice(-10)), url);
+    },
+  });
+  const listings = result.calls.filter(call => call.url.includes('/dp/'));
+  assert.ok(listings.length <= 3, `fetched ${listings.length} listings after the block`);
+  assert.equal(result.calls.filter(call => call.method === 'POST').length, 0);
+  const rows = [...result.panel.querySelectorAll('li')].map(li => li.textContent);
+  assert.equal(rows.length, ids.length);
+  assert.match(rows[0], /HTTP 503/);
+  assert.ok(rows.slice(1).every(text => /not submitted.*verification/i.test(text)));
+});
+
+test('re-reads the cart when another tab finished a transfer after this cart page loaded', async t => {
+  const result = await boot(t, {
+    value: job([notebook, 1]),
+    html: `<div id="sc-active-cart">${row([notebook, 1])}</div>`,
+    stored: { 'bare-cart-transfer-done': String(Date.now() + 60_000) },
+    lock: async (name, options, callback) => callback({ name }),
+    fetchMock(url, options) {
+      if (url === cart) return page(`<div id="sc-active-cart">${row([notebook, 2])}</div>`, url);
+      if (options.method === 'POST') return { ok: true };
+      return page(listing(notebook), url);
+    },
+  });
+  // The loaded page said 1, but the cart already held 2; with a POST that added nothing, a stale baseline would
+  // have reported success.
+  assert.deepEqual(result.calls.map(call => call.url), [cart, `${origin}/dp/${notebook}`, add, cart]);
+  assert.match(result.status, /couldn’t confirm every requested quantity/i);
+});
+
+test('runs the transfer once even if the lock callback is called again', async t => {
+  let reads = 0;
+  const result = await boot(t, {
+    value: job([notebook, 1]),
+    lock: async (name, options, callback) => { const first = callback({ name }); callback({ name }); return first; },
+    fetchMock(url, options) {
+      if (url === cart) return page(reads++ ? cartPage([notebook, 1]) : cartPage(), url);
+      if (options.method === 'POST') return { ok: true };
+      return page(listing(notebook), url);
+    },
+  });
+  assert.equal(result.calls.filter(call => call.method === 'POST').length, 1);
+});
+
+test('treats Amazon\'s "continue shopping" interstitial as a block and stops', async t => {
+  const result = await boot(t, {
+    value: job(['B000000001', 1], ['B000000002', 1], ['B000000003', 1], ['B000000004', 1]),
+    async fetchMock(url, options) {
+      if (url === cart) return page(cartPage(), url);
+      if (options.method === 'POST') return { ok: true };
+      if (url.endsWith('B000000001')) return page('<form method="get" action="/errors/validateCaptcha"><button>Continue shopping</button></form>', url);
+      await new Promise(resolve => setTimeout(resolve, 10));
+      return page(listing(url.slice(-10)), url);
+    },
+  });
+  assert.equal(result.calls.filter(call => call.method === 'POST').length, 0);
+  assert.match(result.panel.querySelector('li').textContent, /verification/i);
+});
+
+test('names what Amazon did when the cart cannot be read', async t => {
+  const result = await boot(t, { value: job([notebook, 2]), fetchMock: url => ({ url, ok: false, status: 503 }) });
+  assert.deepEqual(result.calls.map(call => call.url), [cart]);
+  assert.match(result.status, /HTTP 503.*nothing was submitted/i);
 });
 
 test('does not post when Amazon sign-in prevents reading the baseline', async t => {

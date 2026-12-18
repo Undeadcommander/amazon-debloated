@@ -349,3 +349,30 @@
   .prose a { text-decoration: underline; text-underline-offset: 3px; }
   .prose code { font-size: 13px; background: var(--soft); padding: 1px 5px; border-radius: 4px; overflow-wrap: anywhere; }
 }
+/* Product image zoom (zoom.js): hover magnifier beside the photo, and the full-screen viewer */
+@layer components {
+  .detail { position: relative; }
+  .zoom-open { position: absolute; inset: 0; width: 100%; height: 100%; padding: 0; border: 0; background: none; border-radius: inherit; cursor: zoom-in; }
+  .zoom-open:focus-visible { outline-offset: -3px; }
+  .zoom-lens { position: absolute; z-index: 2; pointer-events: none; border: 1px solid color-mix(in srgb, var(--ink) 40%, transparent); background: color-mix(in srgb, var(--ink) 12%, transparent); }
+  .zoom-pane { position: absolute; z-index: 5; pointer-events: none; background-color: var(--photo); background-repeat: no-repeat; border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 24px 70px #20251f2e; }
+  .zoom-pane.inline { inset: 0; z-index: 2; border: 0; border-radius: inherit; box-shadow: none; }
+  /* A visual hint only; the photo button itself is labelled "View larger image". */
+  .gallery:has(.zoom-open)::after { content: "Roll over the image to zoom in · click for a full view"; display: block; order: 1; margin-top: 8px; font-size: 12px; color: var(--muted); text-align: center; }
+  @media (hover: none), (pointer: coarse) { .gallery:has(.zoom-open)::after { content: "Tap the image to zoom"; } }
+  dialog.viewer { width: min(1200px, calc(100% - 32px)); height: calc(100dvh - 48px); max-height: none; padding: 20px 22px; }
+  dialog.viewer[open] { display: flex; flex-direction: column; }
+  dialog.viewer .dialog-head { margin-bottom: 12px; }
+  dialog.viewer h2 { font-size: 17px; }
+  .viewer-stage { position: relative; flex: 1; min-height: 0; overflow: hidden; background: var(--photo); border: 1px solid var(--line); border-radius: 10px; touch-action: none; user-select: none; -webkit-user-select: none; cursor: zoom-in; }
+  .viewer-stage[data-zoomed="true"] { cursor: zoom-out; }
+  .viewer-stage[data-zoomed="true"][data-following="false"] { cursor: grab; }
+  .viewer-stage:focus-visible { outline-offset: -3px; }
+  .viewer-img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; transform-origin: 0 0; will-change: transform; -webkit-user-drag: none; }
+  .viewer-bar { display: flex; align-items: center; gap: 10px; margin-top: 12px; }
+  .viewer-bar > .icon-button { flex: none; border-radius: 50%; }
+  [data-viewer="prev"] .icon { transform: rotate(180deg); }
+  .viewer-thumbs { display: flex; gap: 8px; flex: 1; overflow-x: auto; padding: 3px; scrollbar-width: thin; }
+  .viewer-thumbs .thumb-btn { flex: none; }
+  @media (max-width: 700px) { dialog.viewer { width: 100%; height: 100dvh; max-width: none; margin: 0; border-radius: 0; border: 0; padding: 14px; } .viewer-thumbs .thumb-btn { width: 48px; height: 48px; } }
+}
