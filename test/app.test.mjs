@@ -484,6 +484,7 @@ test('sort and pagination update the hash; each page preloads the next, so Next 
   await app.until(() => /Page 2 price-asc-rank/.test(app.q('.product-title')?.textContent ?? ''), 'sorted page 2');
   assert.equal(app.w.location.hash, '#/search?q=lamp&page=2&sort=price-asc-rank');
   assert.ok(app.q('a[rel="prev"]'));
+  await app.until(() => app.requests.length >= 6, 'sorted page 3 preload');
   await wait(30);
   // Page 3 is preloaded from page 2; Amazon says there is no page 4, so nothing more is asked.
   assert.deepEqual(app.requests.map(r => r.payload), [
@@ -518,6 +519,8 @@ test('Next waits for a preload still on its way instead of asking twice, and ask
   await wait(20);
   app.click('a[rel="next"]');
   await app.until(() => /Page 2/.test(app.q('.product-title')?.textContent ?? ''), 'page 2 asked normally');
+  // The page 3 preload starts once the bridge check settles after painting, so slow machines need a moment.
+  await app.until(() => app.requests.some(r => r.payload.q === 'other' && r.payload.page === 3), 'page 3 preload after the visit');
   assert.deepEqual(app.requests.filter(r => r.payload.q === 'other').map(r => r.payload), [{ q: 'other', page: 1, sort: '' }, { q: 'other', page: 2, sort: '', priority: 'low' }, { q: 'other', page: 2, sort: '' }, { q: 'other', page: 3, sort: '', priority: 'low' }]);
 });
 
