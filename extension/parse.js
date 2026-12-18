@@ -63,8 +63,26 @@
     return Number.isSafeInteger(total) && total >= 0 ? total : null;
   }
   function imageId(url) {
-    const match = String(url ?? '').match(/^https:\/\/(?:m\.media-amazon\.com|images-na\.ssl-images-amazon\.com)\/images\/I\/([A-Za-z0-9+%-]{6,40})\./);
+    const match = String(url ?? '').trim().match(/^(?:https:)?\/\/(?:m\.media-amazon\.com|images-na\.ssl-images-amazon\.com)\/images\/I\/([A-Za-z0-9+%-]{6,40})\./);
     return match ? match[1] : null;
+  }
+  // The first Amazon photo an <img> names in any of the attributes Amazon has used for it (src, lazy-load
+  // data-src, srcset candidates, hi-res, or the data-a-dynamic-image URL → size map).
+  const IMAGE_ATTRS = ['src', 'data-src', 'srcset', 'data-srcset', 'data-old-hires', 'data-a-hires'];
+  function imgId(img) {
+    for (const attr of IMAGE_ATTRS) {
+      for (const candidate of (img.getAttribute(attr) ?? '').split(/,\s+/)) {
+        const id = imageId(candidate.trim().split(/\s/)[0]);
+        if (id) return id;
+      }
+    }
+    try {
+      for (const url of Object.keys(JSON.parse(img.getAttribute('data-a-dynamic-image') || '{}'))) {
+        const id = imageId(url);
+        if (id) return id;
+      }
+    } catch {}
+    return null;
   }
 
   // ---- Page classification -------------------------------------------------------------------
@@ -85,6 +103,18 @@
   }
 
   // ---- Search --------------------------------------------------------------------------------
+  // The product photo comes first in a card; tiny images (badge and brand icons, 18px) are skipped.
+  const CARD_IMAGES = '[data-component-type="s-product-image"] img, .s-product-image-container img, img.s-image';
+  function cardImage(card) {
+    for (const img of card.querySelectorAll(CARD_IMAGES)) {
+      const width = parseInt(img.getAttribute('width') ?? '', 10);
+      if (width > 0 && width < 64) continue;
+      const id = imgId(img);
+      if (id) return id;
+    }
+    return null;
+  }
+
   function parseSearchCard(card) {
     const asin = card.getAttribute('data-asin');
     if (!ASIN.test(asin ?? '')) return null;
@@ -95,7 +125,7 @@
     const title = clip(titleHeading?.getAttribute('aria-label') || text(titleHeading), 300);
     if (!title) return null;
     const brand = brandHeading && brandHeading !== titleHeading ? clip(text(brandHeading), 80) : null;
-    const image = imageId(card.querySelector('img.s-image')?.getAttribute('src'));
+    const image = cardImage(card);
     const badgeNode = card.querySelector('.a-badge-text, .rio-badge-label [aria-label], .rio-badge-label');
     const sponsored = card.classList.contains('AdHolder') ||
       Boolean(card.querySelector('.puis-sponsored-label-text, .s-sponsored-label-text, a[href*="/sspa/click"]'));
@@ -202,17 +232,44 @@
     const ids = [];
     const add = id => { if (id && IMAGE_ID.test(id) && !ids.includes(id) && ids.length < 10) ids.push(id); };
     const landing = doc.querySelector('#landingImage, #imgBlkFront');
-    add(imageId(landing?.getAttribute('data-old-hires')) || imageId(landing?.getAttribute('src')));
-    const at = html.indexOf("'colorImages'");
-    if (at >= 0) {
-      const block = html.slice(at, at + 60000);
-      const end = block.indexOf("'colorToAsin'");
-      // Each gallery entry lists hiRes (may be null) before thumb/large; large can be a different, smaller image.
-      for (const match of (end > 0 ? block.slice(0, end) : block).matchAll(/\{"hiRes":(?:"(https:[^"]+)"|null),"thumb":"[^"]*","large":"(https:[^"]+)"/g)) {
-        add(imageId(match[1] ?? match[2]));
+    const main = landing ? imageId(landing.getAttribute('data-old-hires')) || imgId(landing) : null;
+    add(main);
+    // Each gallery entry has hiRes (may be null) and large; large can be a different, smaller copy, so one per entry.
+    for (const entry of galleryEntries(html)) {
+      add(imageId(entry.match(/\\?"hiRes\\?":\\?"([^"\\]+)/)?.[1]) || imageId(entry.match(/\\?"large\\?":\\?"([^"\\]+)/)?.[1]));
+    }
+    if (ids.length <= 1) {
+      // No gallery data: the thumbnail strip (video thumbnails skipped) names the same photos in a smaller size.
+      const thumbs = [...doc.querySelectorAll('#altImages li.imageThumbnail img, #altImages li.item:not(.videoThumbnail) img')]
+        .map(imgId).filter(Boolean);
+      if (thumbs.length > 1) {
+        ids.length = 0;
+        add(main);
+        thumbs.slice(1).forEach(add);
       }
     }
     return ids;
+  }
+
+  /** The text of each top-level object in the colorImages 'initial' array, in either quote style. */
+  function galleryEntries(html) {
+    const at = html.search(/['"]colorImages\\?['"]\s*:\s*\{\s*\\?['"]initial\\?['"]/);
+    if (at < 0) return [];
+    const open = html.indexOf('[', at);
+    if (open < 0 || open - at > 120) return [];
+    const entries = [];
+    let depth = 0, inString = false, start = -1;
+    for (let i = open + 1; i < html.length && i < open + 300000; i++) {
+      const c = html[i];
+      if (inString) {
+        if (c === '\\') i++;
+        else if (c === '"') inString = false;
+      } else if (c === '"') inString = true;
+      else if (c === '{') { if (depth++ === 0) start = i; }
+      else if (c === '}') { if (--depth === 0) entries.push(html.slice(start, i + 1)); }
+      else if (c === ']' && depth === 0) break;
+    }
+    return entries.slice(0, 20);
   }
 
   function productVariants(doc, html) {

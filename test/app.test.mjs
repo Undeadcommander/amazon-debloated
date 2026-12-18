@@ -691,6 +691,53 @@ test('clicking a suggestion searches it, and stale suggestion responses are disc
   assert.deepEqual(app.requests.filter(r => r.type === 'search').map(r => r.payload.q), ['another']);
 });
 
+// Records each photo the app starts in the background (new Image()), and reports it loaded at once.
+const photoSpy = (loads, saveData = false) => w => {
+  w.Image = function () {
+    const img = w.document.createElement('img');
+    return Object.defineProperty(img, 'src', { get: () => img.getAttribute('src'), set: value => { loads.push(value); img.setAttribute('src', value); queueMicrotask(() => img.onload?.()); } });
+  };
+  if (saveData) Object.defineProperty(w.navigator, 'connection', { value: { saveData: true } });
+};
+const detailPhoto = id => `https://m.media-amazon.com/images/I/${id}._AC_SL1000_.jpg`;
+
+test('a product page loads its whole gallery in the background once the shown photo is in', async t => {
+  const loads = [];
+  const app = await boot(null, { bridge: { product: async () => productDto() }, before: photoSpy(loads) });
+  t.after(() => app.dom.window.close());
+  await app.navigate('/product/B000000001');
+  await app.until(() => app.qa('.thumb-btn').length === 3, 'gallery');
+  await app.until(() => productDto().images.every(id => loads.includes(detailPhoto(id))), 'every gallery photo');
+  assert.equal(loads.filter(src => src === detailPhoto('81AAAAAA11')).length, 1, 'each photo is asked for once');
+
+  const saver = [];
+  const thrifty = await boot(null, { bridge: { product: async () => productDto() }, before: photoSpy(saver, true) });
+  t.after(() => thrifty.dom.window.close());
+  await thrifty.navigate('/product/B000000001');
+  await thrifty.until(() => thrifty.qa('.thumb-btn').length === 3, 'gallery');
+  await wait(30);
+  assert.ok(!saver.includes(detailPhoto('81AAAAAA11')), 'no extra photos when the browser asks to save data');
+});
+
+test('resting on, touching or focusing a search result starts its product photo', async t => {
+  const loads = [];
+  const app = await boot(null, { bridge: { search: async () => results([item(1), item(2, { image: '81AAAAAA11' })]) }, before: photoSpy(loads) });
+  t.after(() => app.dom.window.close());
+  await app.navigate('/search?q=lamp');
+  await app.until(() => app.cards().length === 2, 'cards');
+  const [first, second] = app.qa('.product');
+  first.dispatchEvent(new app.w.Event('pointerenter'));
+  first.dispatchEvent(new app.w.Event('pointerleave'));
+  await wait(200);
+  assert.ok(!loads.includes(detailPhoto(IMG)), 'passing over a result is not intent');
+  first.dispatchEvent(new app.w.Event('pointerenter'));
+  await app.until(() => loads.includes(detailPhoto(IMG)), 'hover warms the photo');
+  second.querySelector('a').dispatchEvent(new app.w.Event('touchstart', { bubbles: true }));
+  assert.ok(loads.includes(detailPhoto('81AAAAAA11')), 'a touch warms it at once');
+  first.querySelector('a').dispatchEvent(new app.w.FocusEvent('focusin', { bubbles: true }));
+  assert.equal(loads.filter(src => src === detailPhoto(IMG)).length, 1, 'each photo is warmed once');
+});
+
 test('a product page renders instantly from search data, then hydrates with the full product', async t => {
   let release;
   const gate = new Promise(resolve => { release = resolve; });

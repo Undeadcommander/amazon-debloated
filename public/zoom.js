@@ -311,5 +311,18 @@ export function createZoom({ main, dialog, openDialog, product, win = window }) 
   dialog.addEventListener('pointercancel', release);
   win.addEventListener('resize', () => { if (view) { bound(); apply(); } if (active) hide(); });
 
+  // ---- Gallery warm-up: once the shown photo has loaded, fetch the rest so switching photos is instant ----
+  let warmed = null;
+  async function warmGallery() {
+    const p = product();
+    const key = p?.images?.join(' ');
+    if (!key || warmed === key || win.navigator.connection?.saveData || !main.querySelector('.gallery')) return;
+    warmed = key;
+    await load(imageUrl(p.images[0], 'detail'));
+    if (warmed === key) p.images.slice(1).forEach(id => load(imageUrl(id, 'detail')));
+  }
+  new win.MutationObserver(() => void warmGallery()).observe(main, { childList: true });
+  void warmGallery();
+
   return { open, hide, preload: load };
 }

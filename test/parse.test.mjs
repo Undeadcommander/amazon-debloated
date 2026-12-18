@@ -74,6 +74,39 @@ test('account details, tokens, and form fields never reach the DTO (canary)', as
   for (const secret of ['Jane', '98101', 'CANARY']) assert.ok(!searchSerialized.includes(secret), `Search DTO leaked ${secret}`);
 });
 
+test('search photos are found however Amazon marks them up, skipping badge icons', () => {
+  const I = 'https://m.media-amazon.com/images/I/';
+  const card = (asin, art) => `<div data-component-type="s-search-result" data-asin="${asin}">${art}
+    <div data-cy="title-recipe"><a href="/dp/${asin}"><h2 aria-label="Thing ${asin}"><span>Thing</span></h2></a></div></div>`;
+  const doc = documentOf([
+    card('B000000001', `<img class="s-image" src="${I}71aaaaaaaaL._AC_UL320_.jpg">`),
+    card('B000000002', `<img class="s-image" src="data:image/gif;base64,R0lGOD" data-src="${I}71bbbbbbbbL._AC_UL320_.jpg">`),
+    card('B000000003', `<img class="s-image" srcset="${I}71cc+cc-ccL._AC_UL320_.jpg 1x, ${I}71cc+cc-ccL._AC_UL640_QL65_.jpg 2x">`),
+    card('B000000004', `<img class="s-image" src="//m.media-amazon.com/images/I/71ddddddddL._AC_UY218_.jpg">`),
+    card('B000000005', `<img class="s-image" width="18px" height="18px" src="${I}111mHoVK0kL._SS200_FMpng_.png"><div class="s-product-image-container"><img data-a-dynamic-image='{"${I}71eeeeeeeeL._AC_UL320_.jpg":[320,320]}'></div>`),
+    card('B000000006', `<img class="s-image" src="https://example.com/images/I/71ffffffffL.jpg">`),
+  ].join(''));
+  assert.deepEqual(parseSearch(doc, { q: 'x' }).items.map(item => item.image),
+    ['71aaaaaaaaL', '71bbbbbbbbL', '71cc+cc-ccL', '71ddddddddL', '71eeeeeeeeL', null]);
+});
+
+test('the product gallery is read entry by entry in either quote style, or from the thumbnail strip', () => {
+  const I = 'https://m.media-amazon.com/images/I/';
+  const title = '<span id="productTitle">Lamp</span>';
+  // Double-quoted data with keys in another order; large is a smaller copy, so each entry counts once.
+  const json = `${title}<img id="landingImage" data-old-hires="${I}81aaaaaaaaL._SL1500_.jpg" src="${I}41aaaaaaaaL._AC_SY355_.jpg">
+    <script>var data = {"colorImages": {"initial": [{"large":"${I}41aaaaaaaaL.jpg","main":{"${I}81aaaaaaaaL._SY342_.jpg":[342,342]},"hiRes":"${I}81aaaaaaaaL._SL1500_.jpg"},
+    {"thumb":"${I}41bbbbbbbbL._SX38_.jpg","large":"${I}41bbbbbbbbL.jpg","hiRes":null},{"large":"${I}41ccccccccL.jpg","hiRes":"${I}81ccccccccL._SL1500_.jpg"}]}, "colorToAsin": {}};</script>`;
+  assert.deepEqual(parseProduct(documentOf(json), json, 'B000000001').images, ['81aaaaaaaaL', '41bbbbbbbbL', '81ccccccccL']);
+  // No gallery data: the thumbnails (not the video) name the other photos.
+  const strip = `${title}<img id="landingImage" data-old-hires="${I}81aaaaaaaaL._SL1500_.jpg"><div id="altImages"><ul>
+    <li class="a-spacing-small item imageThumbnail"><img src="${I}41aaaaaaaaL._AC_US40_.jpg"></li>
+    <li class="a-spacing-small item imageThumbnail"><img src="${I}41bbbbbbbbL._AC_US40_.jpg"></li>
+    <li class="a-spacing-small item videoThumbnail"><img src="${I}41vvvvvvvvL._AC_US40_.jpg"></li>
+    <li class="a-spacing-small item imageThumbnail"><img src="${I}41ccccccccL._AC_US40_.jpg"></li></ul></div>`;
+  assert.deepEqual(parseProduct(documentOf(strip), strip, 'B000000001').images, ['81aaaaaaaaL', '41bbbbbbbbL', '41ccccccccL']);
+});
+
 test('product pages without a title or buy box degrade safely', () => {
   assert.equal(parseProduct(documentOf('<p>Nothing</p>'), '', 'B000000001'), null);
   const html = '<span id="productTitle">Old speaker</span><div id="availability"><span>Currently unavailable.</span></div>';

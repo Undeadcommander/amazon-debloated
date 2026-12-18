@@ -147,6 +147,32 @@ export function createSearchExtras(app, shown = null) {
 
   const extras = { applied, sidebar, chips, parts, loading, preloadNext, pending: params => preloading.get(searchKey(params)) };
 
+  // ---- Photo warm-up on intent: a moment's hover, a touch or focus on a result starts the product page's photo ----
+  const warmLog = [];
+  function warmProductPhoto(event) {
+    const img = event.target.closest?.('.product')?.querySelector('a.product-art img');
+    const id = img?.getAttribute('src')?.match(/\/images\/I\/([A-Za-z0-9+%-]{6,40})\./)?.[1];
+    const src = imageUrl(id, 'detail');
+    if (!src || saveData() || warmLog.some(entry => entry.src === src)) return;
+    const now = Date.now();
+    while (warmLog.length && now - warmLog[0].at > 60000) warmLog.shift();
+    if (warmLog.length >= 20) return;
+    warmLog.push({ src, at: now });
+    const photo = new win.Image();
+    photo.referrerPolicy = 'no-referrer';
+    photo.decoding = 'async';
+    photo.src = src;
+  }
+  let warmTimer;
+  win.document.addEventListener('pointerenter', event => {
+    if (!event.target.matches?.('.product')) return;
+    win.clearTimeout(warmTimer);
+    warmTimer = win.setTimeout(() => warmProductPhoto(event), 150);
+  }, true);
+  win.document.addEventListener('pointerleave', event => { if (event.target.matches?.('.product')) win.clearTimeout(warmTimer); }, true);
+  win.document.addEventListener('touchstart', warmProductPhoto, { capture: true, passive: true });
+  win.document.addEventListener('focusin', warmProductPhoto);
+
   // Results painted before this module loaded: defer one microtask so `extras` is assigned in app.js before repainting,
   // unless the route moved, a failed refresh put an error above them, or newer results already replaced them.
   const doc = win.document;

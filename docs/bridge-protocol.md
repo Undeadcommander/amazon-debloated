@@ -33,7 +33,7 @@ Content script → page (exactly one response per request `id`):
 
 | type | payload | data |
 |---|---|---|
-| `ping` | `{}` | `{ ready: true, version: '2.2.1' }` |
+| `ping` | `{}` | `{ ready: true, version: '2.2.2' }` |
 | `suggest` | `{ q }` (1–200 chars) | `{ q, suggestions: string[] }` (≤ 10) |
 | `search` | `{ q, page = 1, sort = '', rh = '', priority? }` | `SearchResult` |
 | `product` | `{ asin, priority? }` | `Product` |
