@@ -11,6 +11,7 @@ import * as guideModule from '../public/guide.js';
 import * as formsModule from '../public/forms.js';
 import * as searchModule from '../public/search.js';
 import * as zoomModule from '../public/zoom.js';
+import * as preloadModule from '../public/preload.js';
 import { fakeIDB } from './fixtures/fake-idb.mjs';
 import { fakeD1 } from './fixtures/fake-d1.mjs';
 import { handle } from '../server/api.js';
@@ -22,7 +23,9 @@ const IMG = '71k0d1eTetL';
  * Boots the real index.html + app.js in jsdom. Pass `bridge` ({ search, product, suggest, 'cart:open' } handlers) to
  * simulate the Bare Bridge extension; handlers may throw a protocol error code string.
  */
-async function boot(savedState, { bridge, idb, now, fetch, before, userAgent, installed = () => true, searchReady } = {}) {
+// Background preloading of search results waits an hour (to start, and after each preload) unless a test sets `preload`
+// timings, so request counts stay exact.
+async function boot(savedState, { bridge, idb, now, fetch, before, userAgent, installed = () => true, searchReady, preload = { startMs: 3600000, gapMs: 3600000 } } = {}) {
   const html = await readFile(new URL('../public/index.html', import.meta.url), 'utf8');
   const dom = new JSDOM(html, { url: 'http://localhost:3000/', runScripts: 'outside-only', pretendToBeVisual: true });
   const w = dom.window;
@@ -56,6 +59,7 @@ async function boot(savedState, { bridge, idb, now, fetch, before, userAgent, in
   w.__search = { createSearchExtras: (app, shown) => searchModule.createSearchExtras({ ...app, win: w }, shown) };
   w.__searchLoad = () => Promise.resolve(searchReady).then(() => w.__search);
   w.__zoom = { createZoom: app => zoomModule.createZoom({ ...app, win: w }) };
+  w.__preload = { createPreloader: app => preloadModule.createPreloader({ ...app, win: w, ...preload }) };
   w.__data = { createDataTools: app => dataModule.createDataTools(Object.create(app, { win: { value: w } })) }; // keeps app's state getter/setter live
   w.__bridge = { createBridge: win => createBridge(win, { pingTimeout: 40 }) };
   const source = (await readFile(new URL('../public/app.js', import.meta.url), 'utf8'))
@@ -67,7 +71,8 @@ async function boot(savedState, { bridge, idb, now, fetch, before, userAgent, in
     .replace("import('./guide.js')", 'Promise.resolve(window.__guide)')
     .replace("import('./forms.js')", 'Promise.resolve(window.__forms)')
     .replace("import('./search.js')", 'window.__searchLoad()')
-    .replace("import('./zoom.js')", 'Promise.resolve(window.__zoom)');
+    .replace("import('./zoom.js')", 'Promise.resolve(window.__zoom)')
+    .replace("import('./preload.js')", 'Promise.resolve(window.__preload)');
   w.eval(await readFile(new URL('../public/account.js', import.meta.url), 'utf8')); // a classic script right after the header
   w.eval(source);
   const q = selector => w.document.querySelector(selector);
@@ -719,22 +724,23 @@ test('a product page loads its whole gallery in the background once the shown ph
   assert.ok(!saver.includes(detailPhoto('81AAAAAA11')), 'no extra photos when the browser asks to save data');
 });
 
-test('resting on, touching or focusing a search result starts its product photo', async t => {
+test('resting on, touching or focusing a product link starts its product photo', async t => {
   const loads = [];
   const app = await boot(null, { bridge: { search: async () => results([item(1), item(2, { image: '81AAAAAA11' })]) }, before: photoSpy(loads) });
   t.after(() => app.dom.window.close());
   await app.navigate('/search?q=lamp');
   await app.until(() => app.cards().length === 2, 'cards');
-  const [first, second] = app.qa('.product');
-  first.dispatchEvent(new app.w.Event('pointerenter'));
+  const [first, second] = app.qa('.product a.product-art');
+  await app.settle();
+  first.dispatchEvent(new app.w.Event('pointermove', { bubbles: true }));
   first.dispatchEvent(new app.w.Event('pointerleave'));
   await wait(200);
   assert.ok(!loads.includes(detailPhoto(IMG)), 'passing over a result is not intent');
-  first.dispatchEvent(new app.w.Event('pointerenter'));
+  first.dispatchEvent(new app.w.Event('pointermove', { bubbles: true }));
   await app.until(() => loads.includes(detailPhoto(IMG)), 'hover warms the photo');
-  second.querySelector('a').dispatchEvent(new app.w.Event('touchstart', { bubbles: true }));
+  second.dispatchEvent(new app.w.Event('touchstart', { bubbles: true }));
   assert.ok(loads.includes(detailPhoto('81AAAAAA11')), 'a touch warms it at once');
-  first.querySelector('a').dispatchEvent(new app.w.FocusEvent('focusin', { bubbles: true }));
+  first.dispatchEvent(new app.w.FocusEvent('focusin', { bubbles: true }));
   assert.equal(loads.filter(src => src === detailPhoto(IMG)).length, 1, 'each photo is warmed once');
 });
 
@@ -1254,8 +1260,8 @@ test('coupon text is sanitized and shown only as a badge beside the product pric
   } finally { app.dom.window.close(); }
 });
 
-async function boardWithCards(n, bridge) {
-  const app = await boot(null, { bridge: { search: async () => results(manyItems(n)), ...bridge } });
+async function boardWithCards(n, bridge, preload, before) {
+  const app = await boot(null, { bridge: { search: async () => results(manyItems(n)), ...bridge }, ...preload && { preload }, before });
   await app.settle();
   await app.navigate('/search?q=lamp');
   await app.until(() => app.cards().length === n, 'cards');
@@ -1271,46 +1277,214 @@ test('prefetch warms a product on press, hover, touch and focus, with low priori
   assert.deepEqual(productRequests(app)[0].payload, { asin: 'B000000001', priority: 'low' });
   hover(app, link(2), 'touchstart');
   hover(app, link(3), 'focusin');
-  await app.until(() => productRequests(app).length === 3, 'touch and focus');
-  hover(app, link(4), 'pointerenter');
+  // One at a time: each gets its own wait.
+  await app.until(() => productRequests(app).length === 2, 'focus, the newest');
+  await app.until(() => productRequests(app).length === 3, 'then touch');
+  assert.deepEqual(productRequests(app).slice(1).map(r => r.payload.asin), ['B000000003', 'B000000002']);
+  // A hover counts after 120 ms. (Timing checks only count when the machine did not oversleep the short waits.)
+  hover(app, link(4), 'pointermove');
+  const hovered = Date.now();
   await wait(60);
   hover(app, link(4), 'pointerleave');
+  const stayed = Date.now() - hovered;
   await wait(120);
-  assert.equal(productRequests(app).length, 3, 'leaving before 120 ms cancels the hover');
-  hover(app, link(4), 'pointerenter');
+  if (stayed < 110) assert.equal(productRequests(app).length, 3, 'leaving before 120 ms cancels the hover');
+  const next = productRequests(app).length === 3 ? 4 : 5; // a cold link for the next hover
+  hover(app, link(next), 'pointermove');
+  const entered = Date.now();
   await wait(60);
-  assert.equal(productRequests(app).length, 3, 'not before 120 ms');
-  await app.until(() => productRequests(app).length === 4, 'hover');
+  if (Date.now() - entered < 110) assert.ok(!productRequests(app).some(r => r.payload.asin === `B00000000${next}`), 'not before 120 ms');
+  await app.until(() => productRequests(app).some(r => r.payload.asin === `B00000000${next}`), 'hover');
+  const count = productRequests(app).length;
   // Warm pages are not fetched again, and visiting one sends no further request.
   hover(app, link(1), 'pointerdown');
   await wait(30);
   await app.navigate('/product/B000000001');
   await app.until(() => app.q('.bullets'), 'instant page');
-  assert.equal(productRequests(app).length, 4);
+  assert.equal(productRequests(app).length, count);
   assert.equal(app.q('.status'), null);
 });
 
-test('prefetch skips duplicates, allows two in flight, twelve a minute, and respects Save-Data', async t => {
+test('preloading goes one at a time, newest intent first, skips duplicates, and respects Save-Data', async t => {
   const { gate, release } = gated();
-  const app = await boardWithCards(14, { product: async ({ asin }) => { await gate; return dtoFor(asin); } });
+  const app = await boardWithCards(6, { product: async ({ asin }) => { await gate; return dtoFor(asin); } });
   t.after(() => app.dom.window.close());
   for (const n of [1, 1, 2, 3]) hover(app, link(n), 'pointerdown');
-  await wait(40);
-  assert.deepEqual(productRequests(app).map(r => r.payload.asin), ['B000000001', 'B000000002'], 'deduped, and capped at two in flight');
+  await app.until(() => productRequests(app).length === 1, 'first preload');
+  await wait(30);
+  assert.deepEqual(productRequests(app).map(r => r.payload.asin), ['B000000003'], 'one at a time, the newest intent first');
   release();
-  await wait(40);
-  hover(app, link(3), 'pointerdown');
-  await app.until(() => productRequests(app).length === 3, 'a slot frees up');
-  for (let n = 4; n <= 12; n++) { hover(app, link(n), 'pointerdown'); await app.until(() => productRequests(app).length === n, `prefetch ${n}`); await wait(15); }
-  hover(app, link(13), 'pointerdown');
-  await wait(40);
-  assert.equal(productRequests(app).length, 12, 'the thirteenth within a minute is dropped');
+  await app.until(() => productRequests(app).length === 3, 'the rest, in turn');
+  assert.deepEqual(productRequests(app).map(r => r.payload.asin), ['B000000003', 'B000000002', 'B000000001']);
+  hover(app, link(2), 'pointerdown');
+  await wait(30);
+  assert.equal(productRequests(app).length, 3, 'a warm product is not asked for again');
   const saver = await boardWithCards(2, { product: async ({ asin }) => dtoFor(asin) });
   t.after(() => saver.dom.window.close());
   Object.defineProperty(saver.w.navigator, 'connection', { value: { saveData: true }, configurable: true });
   hover(saver, link(1), 'pointerdown');
   await wait(40);
   assert.equal(productRequests(saver).length, 0);
+});
+
+const quick = { startMs: 20, gapMs: 5, retryMs: 20 };
+
+test('after a search every result preloads in the background, one at a time, and the hovered one goes next', async t => {
+  let active = 0, most = 0;
+  const app = await boardWithCards(6, { product: async ({ asin }) => { most = Math.max(most, ++active); await wait(25); active--; return dtoFor(asin); } }, quick);
+  t.after(() => app.dom.window.close());
+  await app.until(() => productRequests(app).length === 1, 'background preloading starts');
+  hover(app, link(5), 'pointerdown');
+  for (let n = 2; n <= 6; n++) await app.until(() => productRequests(app).length >= n, `result ${n}`); // one at a time: a wait each
+  assert.deepEqual(productRequests(app).map(r => r.payload.asin), ['B000000001', 'B000000005', 'B000000002', 'B000000003', 'B000000004', 'B000000006']);
+  assert.ok(productRequests(app).every(r => r.payload.priority === 'low'));
+  assert.equal(most, 1, 'never two at once');
+  // Opening a preloaded result is instant and asks Amazon nothing more.
+  await app.navigate('/product/B000000004');
+  await app.until(() => app.q('.bullets'), 'instant page');
+  assert.equal(app.q('.status'), null);
+  await wait(40);
+  assert.equal(productRequests(app).length, 6);
+});
+
+test('a hover crossing the photo inside a product link still counts, and leaving the link cancels it', async t => {
+  const app = await boardWithCards(3, { product: async ({ asin }) => dtoFor(asin) });
+  t.after(() => app.dom.window.close());
+  const card = app.q(link(1)), photo = card.querySelector('img');
+  hover(app, link(1), 'pointermove');
+  photo.dispatchEvent(new app.w.Event('pointermove', { bubbles: true }));
+  photo.dispatchEvent(new app.w.Event('pointerleave')); // back onto the link's own edge: still on the link
+  hover(app, link(1), 'pointermove');
+  await app.until(() => productRequests(app).length === 1, 'hover through the photo');
+  hover(app, link(2), 'pointermove');
+  hover(app, link(2), 'pointerleave');
+  await wait(200);
+  assert.equal(productRequests(app).length, 1, 'leaving the link itself cancels');
+  hover(app, link(3), 'pointerenter'); // a card drawn or scrolled under a resting pointer: no movement, no hover
+  await wait(200);
+  assert.deepEqual(productRequests(app).map(r => r.payload.asin), ['B000000001'], 'no hover without movement');
+});
+
+test('results on screen preload first, and slow connections skip the background queue but keep intent', async t => {
+  let watched;
+  const observe = w => { w.IntersectionObserver = class { constructor(fn) { watched = { fn, links: [] }; } observe(el) { watched.links.push(el); } disconnect() { watched.links = []; } }; };
+  const app = await boardWithCards(6, { product: async ({ asin }) => dtoFor(asin) }, { ...quick, startMs: 60 }, observe);
+  t.after(() => app.dom.window.close());
+  await app.until(() => watched.links.length === 6, 'results watched');
+  const shown = watched.links.filter(a => /0[45]$/.test(a.getAttribute('href')));
+  watched.fn(shown.map(target => ({ target, isIntersecting: true })));
+  for (let n = 1; n <= 6; n++) await app.until(() => productRequests(app).length >= n, `result ${n}`);
+  assert.deepEqual(productRequests(app).map(r => r.payload.asin), ['B000000004', 'B000000005', 'B000000001', 'B000000002', 'B000000003', 'B000000006']);
+  const body = app.q('#search-body');
+  body.innerHTML = body.innerHTML; // the same results drawn again: new card elements
+  await app.until(() => watched.links.length === 6 && watched.links[0].isConnected, 'redrawn cards watched again');
+
+  const slow = await boardWithCards(3, { product: async ({ asin }) => dtoFor(asin) }, quick, w => Object.defineProperty(w.navigator, 'connection', { value: { effectiveType: '3g' } }));
+  t.after(() => slow.dom.window.close());
+  await wait(100);
+  assert.equal(productRequests(slow).length, 0, 'no background preloading on 3G');
+  hover(slow, link(2), 'pointerdown');
+  await slow.until(() => productRequests(slow).length === 1, 'intent still preloads');
+});
+
+test('the next page of results goes before product preloads, which share the one background slot', async t => {
+  // Like Bare Bridge: one low-priority request at a time; others are told busy.
+  let slot = null, searchWaiting = false, cutIn = 0;
+  const preloaded = new Set();
+  const take = (kind, ms, answer) => {
+    if (slot) { if (kind === 'search') searchWaiting = true; return Promise.reject('busy'); }
+    if (kind === 'product' && searchWaiting) cutIn++; // a product preload took the slot while a page preload waited
+    slot = kind;
+    return wait(ms).then(answer).finally(() => { slot = null; });
+  };
+  const pageItems = page => Array.from({ length: 12 }, (_, i) => item(1, { asin: `B0000${page}${String(i + 1).padStart(4, '0')}`, title: `Page ${page} item ${i + 1}` }));
+  const answer = (q, page) => results(pageItems(page), { q, page, hasNext: true });
+  const app = await boot(null, { preload: quick, bridge: {
+    search: async ({ q, page, priority }) => priority === 'low' ? take('search', 20, () => { searchWaiting = false; preloaded.add(page); return answer(q, page); }) : answer(q, page),
+    product: async ({ asin, priority }) => priority === 'low' ? take('product', 120, () => dtoFor(asin)) : dtoFor(asin),
+  } });
+  t.after(() => app.dom.window.close());
+  const longUntil = async (check, message) => { for (let i = 0; i < 500; i++) { if (check()) return; await wait(10); } assert.fail(`Timed out waiting for ${message}`); };
+  await app.navigate('/search?q=lamp');
+  await longUntil(() => preloaded.has(2), 'page 2 preloaded');
+  await longUntil(() => slot === 'product', 'a product preload holding the slot');
+  app.click('a[rel="next"]');
+  await app.until(() => /Page 2/.test(app.q('.product-title')?.textContent ?? ''), 'page 2');
+  await longUntil(() => preloaded.has(3), 'page 3 preloaded');
+  assert.equal(cutIn, 0, 'no product preload started while the next page waited for the slot');
+  app.click('a[rel="next"]');
+  await app.until(() => /Page 3/.test(app.q('.product-title')?.textContent ?? ''), 'page 3');
+  assert.equal(app.requests.filter(r => r.type === 'search' && r.payload.page === 3 && r.payload.priority !== 'low').length, 0, 'page 3 came from the preload');
+});
+
+test('a next-page preload waiting for the slot gets it next, even before hovered products', async t => {
+  let slot = null;
+  const events = []; // slot acquisitions and refusals, in order
+  const take = (what, ms, answer) => {
+    if (slot) { events.push(`busy ${what}`); return Promise.reject('busy'); }
+    events.push(what); slot = what;
+    return wait(ms).then(answer).finally(() => { slot = null; });
+  };
+  const pageItems = page => Array.from({ length: 6 }, (_, i) => item(1, { asin: `B0000${page}${String(i + 1).padStart(4, '0')}`, title: `Page ${page} item ${i + 1}` }));
+  const answer = (q, page) => results(pageItems(page), { q, page, hasNext: true });
+  const app = await boot(null, { preload: quick, bridge: {
+    search: async ({ q, page, priority }) => priority === 'low' ? take(`page ${page}`, 20, () => answer(q, page)) : answer(q, page),
+    product: async ({ asin, priority }) => priority === 'low' ? take(asin, 150, () => dtoFor(asin)) : dtoFor(asin),
+  } });
+  t.after(() => app.dom.window.close());
+  const longUntil = async (check, message) => { for (let i = 0; i < 500; i++) { if (check()) return; await wait(10); } assert.fail(`Timed out waiting for ${message}`); };
+  await app.navigate('/search?q=lamp');
+  await longUntil(() => events.includes('page 2'), 'page 2 preloaded');
+  await longUntil(() => slot && slot.startsWith('B'), 'a product preload holding the slot');
+  app.click('a[rel="next"]');
+  await longUntil(() => events.includes('busy page 3'), 'the page 3 preload told busy');
+  // The person points at products while page 3 waits: each would normally go next.
+  for (const card of app.qa('#search-body a.product-art').slice(2, 5)) card.dispatchEvent(new app.w.Event('pointerdown', { bubbles: true }));
+  await longUntil(() => events.includes('page 3'), 'page 3 preloaded');
+  const waited = events.indexOf('busy page 3');
+  const next = events.slice(waited + 1).find(e => !e.startsWith('busy'));
+  assert.equal(next, 'page 3', `the slot went to page 3 first (${events.slice(waited).join(', ')})`);
+});
+
+test('after six busy answers in a row preloading rests, and resumes by itself even if a hover came meanwhile', async t => {
+  let busy = true;
+  const app = await boardWithCards(3, { product: async ({ asin }) => { if (busy) throw 'busy'; return dtoFor(asin); } }, { startMs: 20, gapMs: 5, retryMs: 5, restMs: 300 });
+  t.after(() => app.dom.window.close());
+  await app.until(() => productRequests(app).length === 6, 'six busy answers');
+  await wait(60);
+  assert.equal(productRequests(app).length, 6, 'resting');
+  hover(app, link(3), 'pointerdown'); // a hover during the rest waits for it
+  busy = false;
+  await wait(60);
+  assert.equal(productRequests(app).length, 6, 'still resting');
+  for (let n = 7; n <= 9; n++) await app.until(() => productRequests(app).length >= n, `resumed ${n}`);
+  assert.equal(productRequests(app)[6].payload.asin, 'B000000003', 'the hover goes first after the rest');
+});
+
+test('background preloading retries when busy, stops when Amazon asks for a check, and stops when the results are left', async t => {
+  const tries = {};
+  const busyOnce = await boardWithCards(3, { product: async ({ asin }) => { tries[asin] = (tries[asin] ?? 0) + 1; if (asin === 'B000000001' && tries[asin] === 1) throw 'busy'; return dtoFor(asin); } }, quick);
+  t.after(() => busyOnce.dom.window.close());
+  for (let n = 2; n <= 4; n++) await busyOnce.until(() => productRequests(busyOnce).length >= n, `request ${n}`);
+  assert.equal(tries.B000000001, 2, 'busy waits and tries again');
+  assert.equal(busyOnce.q('.status.error'), null);
+
+  const checked = await boardWithCards(3, { product: async () => { throw 'verify'; } }, quick);
+  t.after(() => checked.dom.window.close());
+  await checked.until(() => productRequests(checked).length === 1, 'first preload');
+  await wait(80);
+  assert.equal(productRequests(checked).length, 1, 'no more after Amazon asks for a check');
+  hover(checked, link(2), 'pointerdown');
+  await wait(40);
+  assert.equal(productRequests(checked).length, 1, 'nor on intent');
+  assert.equal(checked.q('#toast').classList.contains('visible'), false, 'silent');
+
+  const left = await boardWithCards(4, { product: async ({ asin }) => { await wait(25); return dtoFor(asin); } }, quick);
+  t.after(() => left.dom.window.close());
+  await left.until(() => productRequests(left).length === 1, 'first preload');
+  await left.navigate('/lists');
+  await wait(120);
+  assert.equal(productRequests(left).length, 1, 'leaving the results stops the queue');
 });
 
 test('visiting a product that is being prefetched reuses the request in flight', async t => {

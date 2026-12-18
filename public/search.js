@@ -103,6 +103,7 @@ export function createSearchExtras(app, shown = null) {
 
   // ---- Preload ----
   const preloading = new Map(); // search key → promise of the result, or null when Amazon didn't answer
+  const retrying = new Map();   // search key → retry waiting after a busy answer: { params, tries }
   const saveData = () => Boolean(win.navigator.connection?.saveData);
 
   function warmPhotos(result) {
@@ -117,7 +118,7 @@ export function createSearchExtras(app, shown = null) {
     }
   }
 
-  async function preload(params, retry = true) {
+  async function preload(params, tries = 3) {
     // Waits for the bridge check, so a page painted from the cache before Bare Bridge answers still preloads.
     if (saveData() || !(await app.ready())) return;
     const key = searchKey(params);
@@ -131,13 +132,29 @@ export function createSearchExtras(app, shown = null) {
       if (old?.fresh) { app.searchCache.set(key, old.data, old.at); return old.data; }
       try { return await app.fetchSearch(params, true); }
       catch (error) {
-        // A low-priority request yields to the person's own requests: try once more if they stay on the page before.
-        if (retry && error.code === 'busy') win.setTimeout(() => { if (searchKey(next(here())) === key) preload(params, false); }, 3000);
+        // A low-priority request yields to the person's own requests: try again (up to three times) while they stay on
+        // the page before. Meanwhile product preloading waits (see busy() and preload.js), so the slot frees up.
+        // preload.js runs a waiting retry the moment the background slot frees up (nextTurn); this timer is the fallback.
+        if (tries && error.code === 'busy') {
+          const entry = { params, tries: tries - 1 };
+          retrying.set(key, entry);
+          win.setTimeout(() => { if (retrying.get(key) === entry) { retrying.delete(key); retry(key, entry); } }, 1200);
+        }
         return null;
       }
     })().finally(() => preloading.delete(key));
     preloading.set(key, job);
     void job.then(result => { if (result && !saveData()) warmPhotos(result); });
+    return job;
+  }
+  /** Runs a waiting retry if the person is still on the page before it. Resolves to the result, or null. */
+  const retry = (key, { params, tries }) => searchKey(next(here())) === key ? preload(params, tries).then(result => result ?? null) : Promise.resolve(null);
+  /** The next-page preload's turn in the background slot, before any product preload: a promise, or null if none waits. */
+  function nextTurn() {
+    const [key, entry] = retrying.entries().next().value ?? [];
+    if (!key) return null;
+    retrying.delete(key);
+    return retry(key, entry);
   }
   const here = () => app.route().path === '/search' ? searchParams(app.route().params) : { q: '', page: 0, sort: '', rh: '' };
   const next = params => ({ ...params, page: params.page + 1 });
@@ -145,33 +162,8 @@ export function createSearchExtras(app, shown = null) {
   /** Starts loading the page after the one shown, if Amazon has one (Bare Bridge serves pages 1–20). */
   function preloadNext(result, params) { if (result.hasNext && params.page < 20) preload(next(params)); }
 
-  const extras = { applied, sidebar, chips, parts, loading, preloadNext, pending: params => preloading.get(searchKey(params)) };
-
-  // ---- Photo warm-up on intent: a moment's hover, a touch or focus on a result starts the product page's photo ----
-  const warmLog = [];
-  function warmProductPhoto(event) {
-    const img = event.target.closest?.('.product')?.querySelector('a.product-art img');
-    const id = img?.getAttribute('src')?.match(/\/images\/I\/([A-Za-z0-9+%-]{6,40})\./)?.[1];
-    const src = imageUrl(id, 'detail');
-    if (!src || saveData() || warmLog.some(entry => entry.src === src)) return;
-    const now = Date.now();
-    while (warmLog.length && now - warmLog[0].at > 60000) warmLog.shift();
-    if (warmLog.length >= 20) return;
-    warmLog.push({ src, at: now });
-    const photo = new win.Image();
-    photo.referrerPolicy = 'no-referrer';
-    photo.decoding = 'async';
-    photo.src = src;
-  }
-  let warmTimer;
-  win.document.addEventListener('pointerenter', event => {
-    if (!event.target.matches?.('.product')) return;
-    win.clearTimeout(warmTimer);
-    warmTimer = win.setTimeout(() => warmProductPhoto(event), 150);
-  }, true);
-  win.document.addEventListener('pointerleave', event => { if (event.target.matches?.('.product')) win.clearTimeout(warmTimer); }, true);
-  win.document.addEventListener('touchstart', warmProductPhoto, { capture: true, passive: true });
-  win.document.addEventListener('focusin', warmProductPhoto);
+  const extras = { applied, sidebar, chips, parts, loading, preloadNext, pending: params => preloading.get(searchKey(params)),
+    busy: () => preloading.size > 0, nextTurn }; // a next-page preload goes before product preloads (see preload.js)
 
   // Results painted before this module loaded: defer one microtask so `extras` is assigned in app.js before repainting,
   // unless the route moved, a failed refresh put an error above them, or newer results already replaced them.

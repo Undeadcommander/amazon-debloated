@@ -24,7 +24,7 @@ Bare web app (static)  ──postMessage──▶  bridge.js (content script, Ba
 
 The message contract between the app and the extension is documented in [bridge-protocol.md](bridge-protocol.md).
 
-Bare keeps the pages it has fetched in IndexedDB (up to 300 entries): under 10 minutes old is used as is, up to 7 days old is shown immediately and refreshed in the background, and older is dropped. It warms product pages on hover, press, touch or focus (at most 2 at a time and 12 a minute, never on Save-Data). `#/diagnostics` shows the bridge status, the last 20 requests (no queries or product numbers), and a **Clear cached Amazon data** button.
+Bare keeps the pages it has fetched in IndexedDB (up to 300 entries): under 10 minutes old is used as is, up to 7 days old is shown immediately and refreshed in the background, and older is dropped. It preloads product pages one at a time: on hover, press, touch or focus first, then every search result in the background, those on screen first (never on Save-Data, not in the background on 3G or slower, and paused while Amazon asks for a check). `#/diagnostics` shows the bridge status, the last 20 requests (no queries or product numbers), and a **Clear cached Amazon data** button.
 
 ## Sync
 
@@ -74,6 +74,7 @@ Tests cover the parsers (against trimmed snapshots of live Amazon pages), the ex
 | `public/index.html` | App shell, meta CSP, accessible navigation |
 | `public/app.js` | Hash routes, live search, product pages, lists, cart |
 | `public/search.js` | Search filters and next-page preload (loaded when a search starts) |
+| `public/preload.js` | Product preloading: intent (hover, touch, focus) first, then every search result in the background (loaded with the bridge) |
 | `public/zoom.js` | Product image zoom: hover magnifier and full-screen viewer (loaded with a product's photos) |
 | `public/bridge.js` | Page-side client for the Bare Bridge protocol |
 | `public/core.js` | Validation, state normalization, and cart logic |

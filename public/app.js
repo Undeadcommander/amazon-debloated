@@ -36,7 +36,7 @@ let sponsoredFor = '';
 let viewItems = new Map();
 let lastResults = null; // [result, { q, page, sort, rh }]
 let backHref = '#/';
-let currentProduct = null, zoomLoad;
+let currentProduct = null, zoomLoad, preloadLoad;
 let suggest = { items: [], active: -1, seq: 0, timer: 0 };
 let syncTimer;
 let painted = {};
@@ -54,8 +54,7 @@ const store = createStore(); // persistent stale-while-revalidate layer behind t
 let cacheEpoch = 0;
 const searchCache = createCache(30, FRESH_MS);
 const productCache = createCache(200, FRESH_MS);
-const prefetching = new Map();
-const prefetchLog = [];
+const prefetching = new Map(); // product preloads in flight (preload.js), reused by a visit
 const inflight = new Map();
 const once = (key, run) => { if (!inflight.has(key)) inflight.set(key, run().finally(() => inflight.delete(key))); return inflight.get(key); };
 const fail = code => Object.assign(new Error(code), { code });
@@ -431,30 +430,8 @@ async function fetchProduct(asin, low = false) {
 /** A page visit reuses a prefetch that is still in flight; if the prefetch failed it asks normally. */
 async function loadProduct(asin) { return (await prefetching.get(asin)) || fetchProduct(asin); }
 
-// ---- Prefetch: warm product pages on intent (hover, press, touch, focus). Best effort, always silent. ----
-function prefetch(asin) {
-  if (!isAsin(asin) || bridgeState !== 'yes' || navigator.connection?.saveData) return;
-  if (prefetching.has(asin) || inflight.has(`p:${asin}`) || prefetching.size >= 2) return;
-  const t = Date.now();
-  while (prefetchLog.length && t - prefetchLog[0] > 60000) prefetchLog.shift();
-  if (prefetchLog.length >= 12) return;
-  prefetching.set(asin, (async () => {
-    const hit = productCache.get(asin);
-    if (hit?.fresh && !hit.value.partial) return null;
-    const old = await store.get(`product:${asin}`);
-    if (old?.fresh) { productCache.set(asin, old.data, old.at); return null; }
-    prefetchLog.push(Date.now());
-    return await fetchProduct(asin, true);
-  })().catch(() => null).finally(() => prefetching.delete(asin)));
-}
-let hoverTimer;
-const productLink = event => event.target.closest?.('a[href^="#/product/"]')?.getAttribute('href').slice(10).toUpperCase();
-const intent = event => { const asin = productLink(event); if (asin) prefetch(asin); };
-document.addEventListener('pointerenter', event => { clearTimeout(hoverTimer); const asin = productLink(event); if (asin) hoverTimer = setTimeout(() => prefetch(asin), 120); }, true);
-document.addEventListener('pointerleave', () => clearTimeout(hoverTimer), true);
-document.addEventListener('pointerdown', intent, true);
-document.addEventListener('touchstart', intent, { capture: true, passive: true });
-document.addEventListener('focusin', intent);
+// Preloading (hover, touch, focus, and every search result in the background) lives in preload.js, loaded with the bridge.
+const preload = () => preloadLoad ??= import('./preload.js').then(m => m.createPreloader({ fetchProduct, productCache, store, inflight, prefetching, main, ready: () => bridgeState === 'yes', searchFirst: () => Boolean(extras?.busy()), nextTurn: () => extras?.nextTurn() ?? null }), () => preloadLoad = null);
 
 function refreshSaved(product) {
   const mine = savedProduct(product.id);
@@ -837,6 +814,7 @@ try { if (JSON.parse(localStorage.getItem('bare-sync-v1'))?.active || localStora
 if (storageProblem) toast('Saved data could not be read. Changes may only last for this session.');
 function applyBridge(ok) {
   bridgeState = ok ? 'yes' : 'no';
+  if (ok) preload();
   const { path } = route();
   if (path === '/') { const input = $('#search'); if (input) { input.placeholder = ok ? 'Search Amazon…' : 'Search your products…'; } if (ok) { filters.query = ''; if (input) input.value = ''; } renderResults(); }
   else if (path === '/cart') updateTransferButton();
@@ -848,6 +826,6 @@ rawBridge.onAnnounce(() => {
   if (bridgeState !== 'no') return;
   if (dialog.querySelector('#bridge-setup')) dialog.close();
   const { path } = route();
-  if (path === '/' || path === '/cart') applyBridge(true); else { bridgeState = 'yes'; render(); }
+  if (path === '/' || path === '/cart') applyBridge(true); else { bridgeState = 'yes'; preload(); render(); }
   toast('Bare Bridge is connected.');
 });

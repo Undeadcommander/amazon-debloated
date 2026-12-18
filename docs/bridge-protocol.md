@@ -52,12 +52,17 @@ filtered search is the one amazon.com would show. It is a string of at most 1000
 
 `search` and `product` accept an optional `priority: 'low'`. A low-priority request is a prefetch: the extension
 answers from its own cache or **fails fast with `busy`** instead of queueing behind or ahead of real requests.
-Omitting `priority` (or passing `'normal'`) means a normal request; other values fail with `bad-request`. The app treats any prefetch error silently:
-no UI, no retry. If the user then opens the page, it asks again normally. The app prefetches product pages
-on hover (after 120 ms), press, touch or keyboard focus of a product link, with at most 2 in flight and 12 per minute.
+Omitting `priority` (or passing `'normal'`) means a normal request; other values fail with `bad-request`. The app treats any prefetch error silently
+(no UI); if the user then opens the page, it asks again normally. The app preloads product pages one at a time
+(`public/preload.js`): on hover (the pointer moving over a product link for 120 ms), press, touch or keyboard focus of a product link first, then every result of the
+search page, those on or near the screen first, while that page is shown and the tab is visible (not on Save-Data; the background
+queue also skips 3G-or-slower connections). `busy` waits and tries again
+(backing off up to 15 s; after six in a row it rests two minutes, then resumes); `verify`, `signin`, `permission` or `no-bridge` stop preloading for at least five minutes (it picks up again on the next hover or search); other errors skip that product.
 It also preloads the **next page of search results** (same `q`, `sort` and `rh`, `page + 1` up to 20) once a results page is
 shown with fresh data and `hasNext`, and warms the first 8 card photos of that page; a page visit reuses a preload still in
-flight. A preload that fails with `busy` is tried once more after 3 s if the person is still on the page before it. Neither
+flight. A preload that fails with `busy` is tried again, up to three times, while the person is still on the page before it: as soon
+as the product preload holding the slot finishes (it goes before any other product preload, hovered ones included), or after
+1.2 s otherwise. Product preloads hold off while it is in flight. Neither
 kind runs when `navigator.connection.saveData` is set or when the bridge is not available.
 
 ## DTOs
