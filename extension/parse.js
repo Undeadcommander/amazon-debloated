@@ -222,7 +222,10 @@
       } else if (c === '"') inString = true;
       else if (c === open) depth++;
       else if (c === close && --depth === 0) {
-        try { return JSON.parse(html.slice(start, i + 1)); } catch { return null; }
+        const json = html.slice(start, i + 1);
+        try { return JSON.parse(json); } catch { /* maybe inside a single-quoted script string */ }
+        // Amazon's image block is JSON inside jQuery.parseJSON('…'), where an apostrophe ("Men's Black") is \'.
+        try { return JSON.parse(json.replace(/(^|[^\\])((?:\\\\)*)\\'/g, "$1$2'")); } catch { return null; }
       }
     }
     return null;
@@ -296,7 +299,9 @@
       if (options.length >= MAX_VARIANTS) break;
     }
     if (options.length <= 1) return null;
-    const ordered = jsonAfter(html, '"variationValues"', '{', html.lastIndexOf('"variationValues"', block) >= nearby ? html.lastIndexOf('"variationValues"', block) : block);
+    const before = html.lastIndexOf('"variationValues"', block), after = html.indexOf('"variationValues"', block);
+    const orderAt = before >= nearby ? before : after >= 0 && after - block < 20000 ? after : -1;
+    const ordered = orderAt >= 0 ? jsonAfter(html, '"variationValues"', '{', orderAt) : null;
     const choices = keys.map((key, i) => variantChoices(doc, key, new Set(options.map(o => o.values[i])), ordered?.[key]));
     return { dimensions: names, options, choices };
   }

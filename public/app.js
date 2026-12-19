@@ -393,7 +393,7 @@ function paintProduct(p, status) {
   const selector = active && active !== main && main.contains(active) ? (active.dataset.action ? `[data-action="${active.dataset.action}"]${active.dataset.id ? `[data-id="${active.dataset.id}"]` : ''}` : '') : '';
   main.innerHTML = productHtml(p, status);
   if (selector) main.querySelector(selector)?.focus();
-  variants?.refocus();
+  variants?.refocus(active);
   document.title = `${p.title} — Bare`;
 }
 

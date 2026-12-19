@@ -125,6 +125,9 @@ test('bridge products are validated, including variants', () => {
     choices: [[{ value: 'Blue', image: '51vhpuhlyzL' }, { value: 'Green', image: '51vhpuhlyzL' }, { value: 'Red', image: 'https://x.test/a.jpg' }]] } }, 'B000000001').variants;
   assert.deepEqual(tiles.options.map(o => o.image), ['71k0d1eTetL', null]);
   assert.deepEqual(tiles.choices, [[{ value: 'Blue', image: '51vhpuhlyzL' }, { value: 'Red', image: null }]]);
+  // A null entry is skipped, even where some option's value is empty.
+  const blank = cleanProduct({ ...dto, variants: { dimensions: ['Color'], options: [{ asin: 'B000000002', values: [''] }], choices: [[null]] } }, 'B000000001').variants;
+  assert.deepEqual(blank.choices, [[{ value: '', image: null }]]);
   assert.equal(p.buyable, true);
   assert.equal(cleanProduct(dto, 'B0000000AA'), null);
   assert.equal(cleanProduct({ ...dto, asin: 'x' }), null);

@@ -172,6 +172,20 @@ test('variant tiles keep Amazon\'s order and photos, and each option gets its ma
   assert.deepEqual(variants.options.map(o => [o.asin, o.image ?? null]), [['B000000001', '61REDHIRES'], ['B000000002', '41BLUEMAIN'], ['B000000003', null]]);
 });
 
+test('variant photos survive apostrophes in Amazon\'s parseJSON(\'…\') image block, and far-off value lists are ignored', () => {
+  // As on live pages: the per-variant galleries are JSON inside a single-quoted string, so "Men's" is written Men\'s.
+  const block = `{"colorToAsin":{"Men\\'s Black":{"asin":"B000000001"},"Blue\\\\/Gray":{"asin":"B000000002"}},` +
+    `"colorImages":{"Men\\'s Black":[{"hiRes":"https://m.media-amazon.com/images/I/61MENSHIRES._AC_SL1500_.jpg","variant":"MAIN"}],` +
+    `"Blue\\\\/Gray":[{"hiRes":null,"large":"https://m.media-amazon.com/images/I/41BLUEGRAY._AC_.jpg","variant":"MAIN"}]}}`;
+  const html = `<html><body><span id="productTitle">Shirt</span><script>var data = { "dimensions" : ["color_name"],
+    "dimensionValuesDisplayData" : {"B000000001":["Men's Black"],"B000000002":["Blue/Gray"]} };</script>
+    <script>var obj = jQuery.parseJSON('${block}');</script>${' '.repeat(25000)}<script>var other = { "variationValues": {"color_name":["Blue/Gray","Men's Black"]} };</script></body></html>`;
+  const { variants } = parseProduct(documentOf(html), html, 'B000000001');
+  assert.deepEqual(variants.options.map(o => o.image), ['61MENSHIRES', '41BLUEGRAY']);
+  // No tiles and no value list near the twister data: the values keep the options' order.
+  assert.deepEqual(variants.choices, [[]]);
+});
+
 test('productCoupon extracts one-time coupons, strips Terms, and ignores hidden or Subscribe & Save coupons', () => {
   const wrap = inner => `<html><body><span id="productTitle">Coffee Pods</span><div id="apex_desktop">${inner}</div></body></html>`;
   const oneTime = wrap(`<div id="promoPriceBlockMessage_feature_div">

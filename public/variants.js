@@ -19,35 +19,42 @@ export function variantTarget(options, now, i, value) {
     const s = o.values.reduce((n, v, j) => n + (j !== i && v === now[j] ? 1 : 0), 0);
     if (s > score) { best = o; score = s; }
   }
-  return best && { option: best, exact: score === now.length - 1 };
+  // No current values (a parent ASIN, or one past the option cap): nothing to keep, so no tile changes anything.
+  return best && { option: best, exact: !now.length || score === now.length - 1 };
 }
 
 export function createVariants({ main, esc, product }) {
   const doc = main.ownerDocument;
-  const opened = new Set(); // dimensions whose "Show all" was used; stays open from one variant to the next
-  // Amazon moves the current value to the front, so each variant's page orders tiles differently. The first order
-  // seen for a set of values is kept, so tiles stay put (and under the pointer) while moving between variants.
+  // Both are per product family (its set of ASINs) and dimension, so they carry from one variant to the next only:
+  // - opened: rows whose "Show all" was used.
+  // - orders: Amazon moves the current value to the front, so each variant's page orders tiles differently. The
+  //   first order seen is kept, so tiles stay put (and under the pointer) while moving between variants.
+  const opened = new Set();
   const orders = new Map();
-  function stable(choices) {
-    const key = choices.map(c => c.value).sort().join('\u0001');
+  const familyOf = v => v.options.map(o => o.asin).sort().join();
+  function stable(key, choices) {
     const known = orders.get(key);
     if (!known) {
       orders.set(key, choices.map(c => c.value));
       if (orders.size > 30) orders.delete(orders.keys().next().value);
       return choices;
     }
-    return known.map(value => choices.find(c => c.value === value));
+    const byValue = new Map(choices.map(c => [c.value, c]));
+    const kept = known.filter(value => byValue.has(value)).map(value => byValue.get(value));
+    return kept.length === choices.length ? kept : choices;
   }
 
   function html(p) {
     const v = p.variants;
     if (!v) return '';
     const now = v.options.find(o => o.asin === p.id)?.values ?? [];
+    const family = familyOf(v);
     return `<div class="variants">${v.dimensions.map((dim, i) => {
-      const choices = stable(v.choices?.[i] ?? [...new Set(v.options.map(o => o.values[i]))].map(value => ({ value, image: null })));
+      const key = `${i}|${family}`;
+      const choices = stable(key, v.choices?.[i] ?? [...new Set(v.options.map(o => o.values[i]))].map(value => ({ value, image: null })));
       const photos = choices.some(c => c.image);
       const limit = SHOWN[photos ? 'photo' : 'text'];
-      const open = opened.has(dim) || choices.length <= limit + 2;
+      const open = opened.has(key) || choices.length <= limit + 2;
       const tiles = choices.map((c, n) => {
         const target = variantTarget(v.options, now, i, c.value);
         if (!target) return '';
@@ -58,18 +65,19 @@ export function createVariants({ main, esc, product }) {
         const inner = photos && photo ? `<img src="${imageUrl(photo, 'swatch')}" width="80" height="80" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">` : `<span>${esc(c.value)}</span>`;
         return `<a class="variant-tile${photos ? ' photo' : ''}${exact ? '' : ' other'}" href="#/product/${target.option.asin}" data-dim="${i}" data-value="${esc(c.value)}"${preview ? ` data-preview="${preview}"` : ''}${selected ? ' aria-current="true"' : ''} aria-label="${esc(`${dim}: ${c.value}${exact ? '' : ' (changes other options)'}`)}" title="${esc(c.value)}"${!open && n >= limit && !selected ? ' hidden' : ''}>${inner}</a>`;
       }).join('');
-      const more = open ? '' : `<button class="text-button variant-more" data-action="variant-more" data-dim="${esc(dim)}">Show all ${choices.length}</button>`;
-      return `<div class="variant" role="group" aria-labelledby="variant-${i}"><p class="variant-label" id="variant-${i}">${esc(dim)}: <strong data-shown="${esc(now[i] ?? '')}">${esc(now[i] ?? '')}</strong></p><div class="variant-tiles">${tiles}</div>${more}</div>`;
+      const more = open ? '' : `<button class="text-button variant-more" data-action="variant-more" data-dim="${i}">Show all ${choices.length}</button>`;
+      return `<div class="variant" role="group" aria-labelledby="variant-${i}"><p class="variant-label" id="variant-${i}">${esc(dim)}<span class="variant-sep">${now[i] ? ': ' : ''}</span><strong data-shown="${esc(now[i] ?? '')}">${esc(now[i] ?? '')}</strong></p><div class="variant-tiles">${tiles}</div>${more}</div>`;
     }).join('')}</div>`;
   }
 
   function more(button) {
-    opened.add(button.dataset.dim);
+    const v = product()?.variants;
+    if (v) opened.add(`${button.dataset.dim}|${familyOf(v)}`);
     const group = button.closest('.variant');
     const hidden = [...group.querySelectorAll('.variant-tile[hidden]')];
     hidden.forEach(tile => { tile.hidden = false; });
     button.remove();
-    hidden[0]?.focus();
+    quietly(hidden[0]); // keeps the keyboard's place without previewing a variant nobody chose
   }
 
   /** Shows `tile`'s photo and name, or (no tile) the gallery's selected photo and the current names. */
@@ -87,17 +95,25 @@ export function createVariants({ main, esc, product }) {
 
   // Choosing a tile opens that variant where you are: the app doesn't scroll to the top, and focus returns to the
   // same tile (dimension and value) once the new page has its tiles, unless focus has gone somewhere else meanwhile.
-  let chosen = null, refocusTo = null;
+  // Focus the page moves itself (after "Show all" or a repaint) doesn't preview; tabbing or hovering does.
+  let chosen = null, refocusTo = null, quiet = false, focused = null;
+  function quietly(tile) {
+    if (!tile) return;
+    quiet = true;
+    try { tile.focus({ preventScroll: true }); } finally { quiet = false; }
+  }
   function arrived(hash) {
     const here = chosen === hash;
     chosen = null;
     if (!here) refocusTo = null;
     return here;
   }
-  function refocus() {
+  /** After a repaint: `before` is what had focus before it; a tile that had it (or was just chosen) gets it back. */
+  function refocus(before) {
+    if (tileOf(before) && !before.isConnected) refocusTo = { dim: before.dataset.dim, value: before.dataset.value };
     const active = doc.activeElement;
     const tile = refocusTo && [...main.querySelectorAll(`.variant-tile[data-dim="${refocusTo.dim}"]`)].find(t => t.dataset.value === refocusTo.value);
-    if (tile && (!active || active === doc.body || active === main)) { refocusTo = null; tile.focus({ preventScroll: true }); }
+    if (tile && (!active || active === doc.body || active === main)) { refocusTo = null; quietly(tile); }
   }
 
   const tileOf = node => node?.closest?.('.variant-tile') ?? null;
@@ -108,9 +124,18 @@ export function createVariants({ main, esc, product }) {
     refocusTo = { dim: tile.dataset.dim, value: tile.dataset.value };
   }, true);
   doc.addEventListener('pointerover', event => { const tile = tileOf(event.target); if (tile) preview(tile); });
-  doc.addEventListener('pointerout', event => { const tile = tileOf(event.target); if (tile && !tile.contains(event.relatedTarget)) preview(tileOf(event.relatedTarget)); });
-  doc.addEventListener('focusin', event => { const tile = tileOf(event.target); if (tile) preview(tile); });
-  doc.addEventListener('focusout', event => { if (tileOf(event.target) && !tileOf(event.relatedTarget)) preview(null); });
+  // Leaving a tile with the pointer goes back to the tile the keyboard is previewing, if there is one.
+  doc.addEventListener('pointerout', event => {
+    const tile = tileOf(event.target);
+    if (tile && !tile.contains(event.relatedTarget)) preview(tileOf(event.relatedTarget) ?? (focused === doc.activeElement ? focused : null));
+  });
+  // Only keyboard focus previews: a click (e.g. Ctrl+click to open a tab) also focuses the tile, but not visibly.
+  const visible = tile => { try { return tile.matches(':focus-visible'); } catch { return true; } };
+  doc.addEventListener('focusin', event => { const tile = tileOf(event.target); if (tile && !quiet && visible(tile)) { focused = tile; preview(tile); } });
+  doc.addEventListener('focusout', event => {
+    if (tileOf(event.target) === focused) focused = null;
+    if (tileOf(event.target) && !tileOf(event.relatedTarget)) preview(null);
+  });
 
   return { html, more, arrived, refocus };
 }

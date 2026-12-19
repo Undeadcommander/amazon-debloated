@@ -252,7 +252,7 @@ function variantChoices(dimensions, options, raw) {
     const given = Array.isArray(raw?.[i]) ? raw[i] : [];
     for (const c of [...given.slice(0, MAX_VARIANTS), ...[...known].map(value => ({ value }))]) {
       const value = str(c?.value, 80);
-      if (known.has(value) && !choices.some(x => x.value === value)) choices.push({ value, image: isImageId(c.image) ? c.image : null });
+      if (known.has(value) && !choices.some(x => x.value === value)) choices.push({ value, image: isImageId(c?.image) ? c.image : null });
     }
     return choices;
   });

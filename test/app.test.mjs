@@ -861,6 +861,48 @@ test('choosing a variant tile keeps the tile order, the scroll position and the 
   assert.ok(scrolled > 0);
 });
 
+test('long tile rows collapse behind "Show all", which keeps the photo; a parent ASIN marks no tile as changing others', async t => {
+  const colors = Array.from({ length: 20 }, (_, n) => `Color ${n}`);
+  const options = colors.map((value, n) => ({ asin: `B0000001${String(n).padStart(2, '0')}`, values: [value, 'S'], image: `A1COLOR${String(n).padStart(3, '0')}` }));
+  const variants = { dimensions: ['Color', 'Size'], options, choices: [colors.map((value, n) => ({ value, image: `S1COLOR${String(n).padStart(3, '0')}` })), [{ value: 'S', image: null }]] };
+  const app = await boot(null, { bridge: { product: async ({ asin }) => productDto({ asin, variants }) } });
+  t.after(() => app.dom.window.close());
+  app.navigate('#/product/B000000105');
+  await app.until(() => app.q('.variant-more'), 'Show all');
+  const shown = () => app.qa('.variant-tile[data-dim="0"]:not([hidden])').map(tile => tile.dataset.value);
+  assert.equal(shown().length, 14);
+  assert.equal(app.q('.variant-more').textContent, 'Show all 20');
+  const photo = app.q('#gallery-main img').src;
+  app.click('.variant-more');
+  assert.equal(shown().length, 20);
+  assert.equal(app.w.document.activeElement.dataset.value, 'Color 14');
+  assert.equal(app.q('#gallery-main img').src, photo);
+  assert.equal(app.q('#variant-0').textContent, 'Color: Color 5');
+  // A parent ASIN (not one of the options) has no current values: no tile is dashed and the label has no value.
+  app.navigate('#/product/B000000009');
+  await app.until(() => app.q('h1')?.textContent.includes('Item 1') && app.q('.variant-tile') && !app.q('.variant-tile[aria-current]'), 'the parent page');
+  assert.equal(app.qa('.variant-tile.other').length, 0);
+  assert.equal(app.q('#variant-0').textContent, 'Color');
+  assert.equal(shown().length, 20); // "Show all" stays open within the family
+});
+
+test('a repaint (fresh data replacing cached) keeps keyboard focus on the same variant tile', () => {
+  const { window } = new JSDOM('<main id="main" tabindex="-1"></main>');
+  const main = window.document.getElementById('main');
+  const p = productDto();
+  const variants = variantsModule.createVariants({ main, esc: v => String(v), product: () => p });
+  const paint = () => { const before = window.document.activeElement; main.innerHTML = variants.html(p); variants.refocus(before); };
+  paint();
+  main.querySelector('.variant-tile[data-value="M"]').focus();
+  paint();
+  assert.equal(window.document.activeElement.dataset.value, 'M');
+  window.document.body.focus();
+  main.focus();
+  paint();
+  assert.equal(window.document.activeElement, main); // focus elsewhere stays there
+  window.close();
+});
+
 test('a product page works for any valid ASIN and refreshes saved details without touching the note', async t => {
   let release;
   const gate = new Promise(resolve => { release = resolve; });
