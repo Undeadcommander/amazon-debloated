@@ -36,7 +36,7 @@ The server code lives in `server/api.js`, run by `functions/` (Cloudflare Pages 
 
 ## Run locally
 
-Install Node.js 22 or newer, then:
+Install Node.js 22 (22.22.2 or newer) or 24 (24.15 or newer), as the tests need, then:
 
 ```sh
 npm ci
@@ -66,6 +66,16 @@ Tests cover the parsers (against trimmed snapshots of live Amazon pages), the ex
 - **GitHub Actions**: `.github/workflows/ci.yml` runs `npm run check`, `npm run package:extension`, and `npm test` on pushes to `main` and on pull requests. It does not deploy.
 
 `server.mjs` applies the same `_headers` rules locally.
+
+A push to `main` does not do these:
+
+- **Database migrations.** Apply new files in `migrations/` to production before pushing code that needs them:
+  `npx wrangler@4 d1 migrations apply bare-sync --env production --remote`. For the preview database, use
+  `bare-sync-preview --env preview --remote`. `npm run dev:sync` migrates only the local copy.
+- **Firefox add-on.** Firefox users install Bare Bridge from its
+  [Firefox Add-ons listing](https://addons.mozilla.org/firefox/addon/bare-bridge/), not from the ZIP on the site, so a
+  new extension version reaches them only after it is submitted there. Raise `version` in `extension/manifest.json`
+  first. The listing can be behind this repo.
 
 ## Structure
 
