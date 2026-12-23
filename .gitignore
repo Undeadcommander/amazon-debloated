@@ -8,5 +8,6 @@ client_secret*.json
 coverage/
 *.log
 public/bare-cart-helper.zip
+public/version.json
 .dev/
 .wrangler/
