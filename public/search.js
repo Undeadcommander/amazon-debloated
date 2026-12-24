@@ -158,7 +158,7 @@ export function createSearchExtras(app, shown = null) {
   const next = params => ({ ...params, page: params.page + 1 });
 
   /** Starts loading the page after the one shown, if Amazon has one (Bare Bridge serves pages 1–20). */
-  function preloadNext(result, params) { if (result.hasNext && params.page < 20) preload(next(params)); }
+  function preloadNext(result, params) { if (result.hasNext && params.page < 20 && app.here()) preload(next(params)); } // not behind the settings window
 
   const extras = { applied, count, sections, choice, panel, redraw, chips, notice, nothing, preloadNext, pending: params => preloading.get(searchKey(params)),
     busy: () => preloading.size > 0, nextTurn }; // a next-page preload goes before product preloads (see preload.js)

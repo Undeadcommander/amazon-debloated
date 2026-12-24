@@ -3038,3 +3038,66 @@ test('About this item and Details fold, and stay folded on the next product', as
   assert.equal(about().open, false);
   assert.equal(specs().open, true);
 });
+
+test('Amazon\'s "Frequently returned" warning shows on the product, as plain text, and only when it was sent', async t => {
+  const clean = returns => core.cleanProduct(productDto({ returns }), 'B000000001').returns;
+  assert.equal(clean(undefined), null, 'older extensions send none');
+  assert.equal(clean({ note: 'x' }), null);
+  assert.deepEqual(clean({ title: ' Frequently  returned item ', note: 5 }), { title: 'Frequently returned item', note: null });
+  const app = await boot(null, { bridge: { product: async ({ asin }) => productDto({ asin, variants: null, returns: asin === 'B000000001' ? { title: 'Frequently returned due to <b>poor fit</b>', note: 'Check the reviews.' } : null }) } });
+  t.after(() => app.dom.window.close());
+  await app.navigate('/product/B000000001');
+  await app.until(() => app.q('.returns'), 'the warning');
+  assert.equal(app.q('.returns').textContent, 'Frequently returned due to <b>poor fit</b>Check the reviews.');
+  await app.navigate('/product/B000000002');
+  await app.until(() => app.q('.bullets li'), 'the next product');
+  assert.equal(app.q('.returns'), null);
+});
+
+test('pointing at a thumbnail with a mouse shows its photo, which stays; a finger has to tap', async t => {
+  const app = await boot(null, { before: w => { w.matchMedia = query => ({ matches: query.includes('hover: hover'), addEventListener() {}, removeEventListener() {} }); }, bridge: { product: async ({ asin }) => productDto({ asin }) } });
+  t.after(() => app.dom.window.close());
+  await app.navigate('/product/B000000001');
+  await app.until(() => app.qa('.thumb-btn').length === 3, 'photos');
+  await wait(20); // zoom.js
+  const point = (i, pointerType) => app.q(`.thumb-btn[data-index="${i}"] img`).dispatchEvent(Object.assign(new app.w.Event('pointerover', { bubbles: true }), { pointerType }));
+  const shown = () => [app.q('.thumb-btn[aria-pressed="true"]').dataset.index, app.q('#gallery-main img').getAttribute('src').includes('91BBBBBB22')];
+  point(2, 'touch');
+  assert.deepEqual(shown(), ['0', false]);
+  point(2, 'mouse');
+  assert.deepEqual(shown(), ['2', true]);
+  app.q('#detail').dispatchEvent(new app.w.Event('pointerleave'));
+  assert.deepEqual(shown(), ['2', true]);
+});
+
+test('a photo that was slow to load never replaces one shown after it, and only photos that loaded are kept on a repaint', async t => {
+  const ready = [];
+  const app = await boot(null, { bridge: { product: async ({ asin }) => productDto({ asin }) } }); t.after(() => app.dom.window.close());
+  const { q } = app, src = () => q('#gallery-main img').getAttribute('src');
+  await app.navigate('/product/B000000003'); // known already, so it is drawn at once later
+  await app.until(() => q('.bullets li'), 'the other product');
+  await app.navigate('/product/B000000001');
+  await app.until(() => app.qa('.thumb-btn').length === 3 && q('.variant-tile[data-preview]'), 'photos and tiles');
+  app.w.Image = function () { return { decode: () => new Promise(done => ready.push(done)) }; };
+  app.click('.thumb-btn[data-index="2"]');
+  q('.variant-tile[data-preview]').dispatchEvent(new app.w.Event('pointerover', { bubbles: true }));
+  const preview = src();
+  ready.shift()();
+  await wait(5);
+  assert.equal(src(), preview, 'the option pointed at stays');
+  // The same <img> moves on to the next product; the photo still loading for the old one must not land on it.
+  Object.defineProperties(q('#gallery-main img'), { complete: { value: true }, naturalWidth: { value: 600 } });
+  q('.variant-tile[data-preview]').dispatchEvent(new app.w.Event('pointerout', { bubbles: true }));
+  app.click('.thumb-btn[data-index="0"]');
+  ready.shift()?.();
+  await wait(5);
+  const kept = q('#gallery-main img');
+  app.click('.thumb-btn[data-index="1"]');
+  await app.navigate('/product/B000000003');
+  await app.until(() => app.w.location.hash.endsWith('3') && q('.bullets li'), 'the next product');
+  assert.equal(q('#gallery-main img'), kept, 'a loaded photo is kept');
+  const now = src();
+  ready.shift()();
+  await wait(5);
+  assert.equal(src(), now);
+});

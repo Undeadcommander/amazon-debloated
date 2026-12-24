@@ -1,6 +1,7 @@
 // Product image zoom, loaded with the first product page that has photos.
 // - Hover (mouse or trackpad): a lens follows the pointer and a large pane beside the photo shows that spot
 //   from the full-size image, like Amazon's. Where there is no room beside the photo, the photo zooms in place.
+// - Hover a thumbnail: its photo takes the big one's place.
 // - Click, tap, Enter or Space on the photo: a full-screen viewer. A click zooms in where you point and then the
 //   photo follows the mouse; a tap zooms in and dragging pans. Pinch, the wheel, and + / − / 0 zoom too (then
 //   dragging pans with the mouse as well). ← and → switch photos.
@@ -42,7 +43,7 @@ function preload(url, win) {
 }
 const cssUrl = url => `url("${url.replace(/["\\\n]/g, '')}")`;
 
-export function createZoom({ main, dialog, openDialog, product, win = window }) {
+export function createZoom({ main, dialog, openDialog, product, pick, win = window }) {
   const document = win.document;
   const load = url => preload(url, win);
   // ---- Hover magnifier -----------------------------------------------------------------------
@@ -132,6 +133,12 @@ export function createZoom({ main, dialog, openDialog, product, win = window }) 
     if (event.pointerType !== 'mouse' || !hover.matches) return;
     const frame = event.target.closest?.('#gallery-main');
     if (frame?.querySelector('.zoom-open')) show(frame, event); else if (active) hide();
+  });
+  // Pointing at a thumbnail shows that photo, as on Amazon; it stays when the pointer leaves.
+  main.addEventListener('pointerover', event => {
+    if (event.pointerType !== 'mouse' || !hover.matches) return;
+    const thumb = event.target.closest?.('.gallery .thumb-btn');
+    if (thumb && thumb.getAttribute('aria-pressed') !== 'true') pick?.(thumb);
   });
   main.addEventListener('pointerleave', hide);
   main.addEventListener('pointerout', event => {

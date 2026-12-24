@@ -398,6 +398,26 @@
     return null;
   }
 
+  /**
+   * Amazon's "Frequently returned item" warning. The page carries one hidden badge per offer (NEW_1_ripers_badge,
+   * USED_1_…) and a script shows the chosen offer's, so `aok-hidden` says nothing; the new offer's is the one to read.
+   */
+  function productReturns(doc) {
+    const places = '#buyingOptionRipersBadge_feature_div, #buyingOptionRipersInlineBadge_feature_div, #productNostosBadge_feature_div';
+    for (const place of doc.querySelectorAll(places)) {
+      const offers = [...place.querySelectorAll('[id$="_ripers_badge"]')];
+      for (const badge of offers.length ? offers.filter(offer => offer.id.startsWith('NEW')) : [place]) {
+        const heading = badge.querySelector('[class*="badge-title"]');
+        const title = clip(text(heading) || text(badge), 80);
+        if (!title || !/^frequently returned/i.test(title)) continue;
+        let note = '';
+        for (let node = heading?.nextElementSibling; node; node = node.nextElementSibling) note += ` ${text(node)}`;
+        return { title, note: clip(note, 160) };
+      }
+    }
+    return null;
+  }
+
   function isOneTimeBuyable(doc) {
     for (const button of doc.querySelectorAll('#add-to-cart-button, input[name="submit.add-to-cart"]')) {
       if (button.disabled || button.getAttribute('name') !== 'submit.add-to-cart') continue;
@@ -457,6 +477,7 @@
       asin, title, brand,
       price, listPrice,
       coupon: productCoupon(doc),
+      returns: productReturns(doc),
       rating: rating(doc.querySelector('#acrPopover')?.getAttribute('title') || text(doc.querySelector('#acrPopover .a-icon-alt'))),
       reviews: count(text(doc.querySelector('#acrCustomerReviewText'))),
       images: productImages(doc, html),

@@ -240,6 +240,9 @@ export function withPrice(rh, min, max) {
 // Optional (older extensions never send it); a coupon line longer than 80 characters is dropped, not cut.
 const cleanCoupon = value => { const text = str(value, 81); return text && text.length <= 80 ? text : null; };
 
+/** Amazon's "Frequently returned item" warning: { title, note }, or null (older extensions never send it). */
+const cleanReturns = raw => { const title = str(raw?.title, 80); return title ? { title, note: orNull(raw.note, 160) } : null; };
+
 const MAX_VARIANTS = 300;
 /**
  * Every value of each dimension, in the order Amazon shows them, with the photo of its tile (or null).
@@ -276,7 +279,7 @@ export function cleanProduct(raw, expected) {
     bullets: list(raw.bullets, 10).map(b => str(b, 500)).filter(Boolean),
     details: list(raw.details, 12).filter(d => Array.isArray(d)).map(([k, x]) => [str(k, 80), str(x, 300)]).filter(([k, x]) => k && x),
     breadcrumbs: list(raw.breadcrumbs, 6).map(c => str(c, 80)).filter(Boolean),
-    availability: orNull(raw.availability, 120), buyable: raw.buyable === true, soldBy: orNull(raw.soldBy, 120), shipsFrom: orNull(raw.shipsFrom, 120), coupon: cleanCoupon(raw.coupon), variants,
+    availability: orNull(raw.availability, 120), buyable: raw.buyable === true, soldBy: orNull(raw.soldBy, 120), shipsFrom: orNull(raw.shipsFrom, 120), coupon: cleanCoupon(raw.coupon), returns: cleanReturns(raw.returns), variants,
   };
 }
 

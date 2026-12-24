@@ -33,7 +33,7 @@ Content script → page (exactly one response per request `id`):
 
 | type | payload | data |
 |---|---|---|
-| `ping` | `{}` | `{ ready: true, version: '2.3.0' }` |
+| `ping` | `{}` | `{ ready: true, version: '2.4.0' }` |
 | `suggest` | `{ q }` (1–200 chars) | `{ q, suggestions: string[] }` (≤ 10) |
 | `search` | `{ q, page = 1, sort = '', rh = '', priority? }` | `SearchResult` |
 | `product` | `{ asin, priority? }` | `Product` |
@@ -121,6 +121,10 @@ interface Product {
   shipsFrom: string | null;
   coupon: string | null;            // ≤ 80, e.g. 'Save 10% with coupon', 'Apply $5 coupon'. Optional: older
                                     // extensions omit it and the app treats a missing or invalid value as null.
+  returns?: null | {                // Amazon's "Frequently returned item" warning. Optional (2.4.0+): older extensions omit it.
+    title: string;                  // ≤ 80, e.g. 'Frequently returned item', 'Frequently returned due to poor fit'
+    note: string | null;            // ≤ 160, Amazon's line under it, when there is one
+  };
   variants: null | {
     dimensions: string[];           // e.g. ['Color', 'Length', 'Size']
     options: { asin: string; values: string[]; image?: ImageId }[];   // ≤ 300; values align with dimensions;

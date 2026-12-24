@@ -3,7 +3,7 @@
 // Each is a class on <body>; styles.css does the rest. What is folded is remembered on this device, full screen is not.
 // A small classic script right after the header, so a folded panel is folded from the first frame.
 {
-  const KEY = 'bare-panels-v1', FOLDS = ['fold-left', 'fold-cart', 'fold-about', 'fold-specs'];
+  const KEY = 'bare-panels-v1', MOVE = 380, FOLDS = ['fold-left', 'fold-cart', 'fold-about', 'fold-specs'];
   const { body, documentElement: root } = document, on = name => body.classList.contains(name);
   try { for (const name of JSON.parse(localStorage.getItem(KEY)) ?? []) if (FOLDS.includes(name)) body.classList.add(name); } catch { /* everything stays open */ }
   const set = (name, value) => {
@@ -11,15 +11,25 @@
     try { localStorage.setItem(KEY, JSON.stringify(FOLDS.filter(on))); } catch { /* only for this visit */ }
   };
 
-  let moves = 0;
-  /** Makes a change of layout; the panels glide to their new places where the browser can and motion is welcome. */
-  function move(change) {
-    if (!document.startViewTransition || matchMedia('(prefers-reduced-motion: reduce)').matches) return change();
-    const id = ++moves;
+  let settle = 0, frame = 0, narrow = null;
+  const mid = () => document.querySelector('#mid'), oneColumn = () => mid().clientWidth <= 600; // as in styles.css
+  /** Makes a change of layout. While <html> has `moving`, the panels change width live and the product flows along. */
+  function move(change, whole = false) {
+    if (!window.matchMedia || matchMedia('(prefers-reduced-motion: reduce)').matches) return change();
+    clearTimeout(settle);
+    cancelAnimationFrame(frame);
+    narrow ??= oneColumn();
     root.classList.add('moving');
-    const transition = document.startViewTransition(change);
-    transition.ready.catch(() => { /* skipped: the change itself still happened */ });
-    transition.finished.finally(() => { if (id === moves) root.classList.remove('moving'); });
+    if (whole) root.classList.add('moving-full'); // the header moves too
+    change();
+    const started = performance.now();
+    const step = () => { // the one jump there is, between one column and two, fades in
+      if (!root.classList.contains('moving') || performance.now() - started > MOVE) return;
+      if (oneColumn() !== narrow) { narrow = !narrow; document.querySelector('#detail').animate([{ opacity: .4 }, { opacity: 1 }], 200); }
+      frame = requestAnimationFrame(step);
+    };
+    frame = requestAnimationFrame(step);
+    settle = setTimeout(() => { root.classList.remove('moving', 'moving-full'); narrow = null; }, MOVE);
   }
   const focus = selector => document.querySelector(selector)?.focus({ preventScroll: true });
   const fold = (name, value) => move(() => {
@@ -29,7 +39,7 @@
   const full = value => move(() => {
     body.classList.toggle('full', value);
     focus(value ? '.full-exit' : '.full-toggle');
-  });
+  }, true);
 
   document.addEventListener('click', event => {
     const button = event.target.closest('button[data-action]'), action = button?.dataset.action;

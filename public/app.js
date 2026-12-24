@@ -1,5 +1,5 @@
 import { STORAGE_KEY, MAX_ITEMS, MAX_QUANTITY, MAX_PRODUCTS, emptyState, normalizeState, isAsin, amazonProductUrl, amazonSearchUrl, cartSummary, filterProducts, imageUrl, snapshot, shell, cleanSearch, cleanProduct, cleanSuggestions, createCache, parseRoute, searchParams, searchHash, SORTS } from './core.js';
-import { roll, enter, leave, arrive, fade, tick, bump } from './motion.js';
+import { roll, reflow, reveal, keepPhotos, leave, arrive, tick, bump } from './motion.js';
 import { createBridge } from './bridge.js';
 import { createStore, FRESH_MS } from './cache.js';
 
@@ -461,6 +461,7 @@ function productHtml(p, status, photo) {
   <div class="detail-info"><button class="sq full-toggle wide-only" data-action="full" aria-label="Full screen" title="Full screen">${icon('expand')}</button>${p.brand || badge ? `<p class="product-brand">${esc(p.brand)}${badge ? `<span class="badge">${esc(badge)}</span>` : ''}</p>` : ''}<h1>${esc(p.title)}</h1>${ratingHtml(p, ' reviews')}
   <div class="price-row"><p class="price big">${priceText(p)}</p><p class="under">${p.listPrice > p.price && p.price != null ? `<s class="list-price">${money(p.listPrice)}</s>` : ''}<span id="sync" role="status">${esc(note)}</span></p>${p.coupon ? `<span class="coupon">${esc(p.coupon)}</span>` : ''}</div>
   <div class="detail-actions">${addButton(p, 'Add to cart')}${saveButton(p)}</div>
+  ${p.returns ? `<p class="note returns">${icon('warn')}<span><strong>${esc(p.returns.title)}</strong>${esc(p.returns.note)}</span></p>` : ''}
   ${variantsHtml(p)}${p.buyable === false ? '<p class="note hint">Amazon may ask you to choose an option or seller on Amazon before this can be added to a cart.</p>' : ''}
   ${mine?.note ? `<p class="note user-note"><strong>Your note</strong>${esc(mine.note)}</p>` : ''}
   <p class="seller">${seller} ${external(openUrl, 'View on Amazon', 'text-button')}</p>
@@ -476,12 +477,12 @@ function paintProduct(p, status) {
   midMine = mineShown(p.id);
   const same = currentProduct?.id === p.id && detail.dataset.shows === 'product';
   currentProduct = p;
-  if (p.images.length) zoomLoad ??= import('./zoom.js').then(m => m.createZoom({ main: detail, dialog, openDialog, product: () => currentProduct }), () => zoomLoad = null);
+  if (p.images.length) zoomLoad ??= import('./zoom.js').then(m => m.createZoom({ main: detail, dialog, openDialog, product: () => currentProduct, pick: button => ACTIONS.gallery(button) }), () => zoomLoad = null);
   const active = document.activeElement;
   const moved = detail.contains(active) && active.dataset.action ? `[data-action="${active.dataset.action}"]${active.dataset.index ? `[data-index="${active.dataset.index}"]` : ''}` : '';
   const photo = same ? Number(detail.querySelector('.thumb-btn[aria-pressed="true"]')?.dataset.index ?? 0) : 0; // a refresh keeps the photo being looked at
   detail.dataset.shows = 'product';
-  detail.innerHTML = productHtml(p, status, p.images[photo] ? photo : 0);
+  keepPhotos(detail, () => detail.innerHTML = productHtml(p, status, p.images[photo] ? photo : 0));
   put($('#buy'), `${saveButton(p)}${addButton(p, p.price == null ? 'Add to cart' : `Add to cart, ${money(p.price)}`)}`);
   if (pop && !pop.trigger.isConnected && pop.trigger.dataset.action === 'save') { pop.trigger = (wide() ? detail : $('#buy')).querySelector('.save'); pop.trigger.setAttribute('aria-expanded', 'true'); }
   if (moved) detail.querySelector(moved)?.focus({ preventScroll: true });
@@ -573,7 +574,6 @@ function renderMid(again = false, visit = false) {
   if (moved && !inPlace) mid.scrollTop = detail.scrollTop = 0;
   if (midAsin()) {
     void renderProduct(midAsin());
-    if (moved && !inPlace && wide()) arrive(detail);
     return;
   }
   midId++;
@@ -595,6 +595,14 @@ function lineHtml(p) {
 }
 
 function renderCart() {
+  const list = $('#cart-list');
+  const added = cartPainted ? reflow(list, paintCart) : paintCart();
+  if (added && cartPainted && wide()) reveal(added);
+  cartPainted = true;
+}
+/** → the line that was added last, if any. */
+function paintCart() {
+  let added = null;
   const list = $('#cart-list'), lines = cartLines(), summary = cartSummary(lines, state.products), wanted = new Set(lines.map(l => l.id));
   const items = [...list.querySelectorAll('.cart-item:not([data-leaving])')].filter(el => wanted.has(el.dataset.id) || leave(el));
   lines.forEach(({ id, quantity }, i) => {
@@ -611,7 +619,7 @@ function renderCart() {
     const [less, more] = el.querySelectorAll('.quantity button');
     less.setAttribute('aria-label', quantity > 1 ? `Decrease quantity of ${p.title}` : `Remove ${p.title} from cart`);
     more.disabled = quantity >= MAX_QUANTITY;
-    if (isNew && cartPainted) enter(el, smooth => wide() && el.scrollIntoView?.({ block: 'nearest', behavior: smooth ? 'smooth' : 'auto' }));
+    if (isNew) added = el;
   });
   const note = list.querySelector('.cart-empty');
   if (!lines.length && !note) list.insertAdjacentHTML('beforeend', '<p class="cart-empty muted">Add something and it shows up here.</p>');
@@ -623,14 +631,15 @@ function renderCart() {
   roll($('#rail-count'), summary.count, grew);
   $('#cart-word').textContent = word;
   roll($('#cart-sum'), lines.length ? total : '', grew);
-  const away = bridgeState === 'no', out = summary.unknown;
+  const away = bridgeState === 'no', out = summary.unknown, empty = !$('#cart-pay').firstChild;
   put($('#cart-pay'), !lines.length ? '' : `<p class="summary-total"><span>${out ? 'Known total' : 'Total when saved'}</span><b></b></p>
     ${out ? `<p class="muted">${out} ${out === 1 ? 'item has' : 'items have'} no saved price and ${out === 1 ? 'isn’t' : 'aren’t'} in this total.</p>` : ''}
     <button class="button" data-action="transfer-amazon" aria-describedby="amazon-transfer-note">${away ? 'Set up Amazon transfer' : `Continue to Amazon${icon('external')}`}</button>
     <p class="muted" id="amazon-transfer-note">${away ? 'Sending your cart needs the free Bare Bridge extension, on a computer.' : 'Amazon confirms the final prices.'}</p>
     <div class="summary-links"><a class="opt" href="${CART_URL}" target="_blank" rel="noopener noreferrer">${icon('bag')}Open Amazon cart</a><button class="opt" data-action="data:share-cart">${icon('phone')}Send to another device</button></div>`);
+  if (empty && lines.length && cartPainted) arrive($('#cart-pay'));
   if (lines.length) { roll($('#cart-pay .summary-total b'), total, grew); $('[data-action="transfer-amazon"]').disabled = openingAmazon; }
-  cartPainted = true;
+  return added;
 }
 
 function setQuantity(id, quantity) {
@@ -901,8 +910,12 @@ const ACTIONS = {
     const image = currentProduct?.images[Number(button.dataset.index)], big = $('#gallery-main img');
     if (!image || !big) return;
     const src = imageUrl(image, 'detail');
-    if (big.getAttribute('src') !== src) { big.src = src; fade(big); }
     detail.querySelectorAll('.thumb-btn').forEach(b => b.setAttribute('aria-pressed', String(b === button)));
+    const next = new Image(), was = big.getAttribute('src');
+    const show = () => { if (button.isConnected && button.getAttribute('aria-pressed') === 'true' && big.getAttribute('src') === was && !detail.querySelector('.variant-tile:hover')) big.src = src; }; // unless another photo took its place meanwhile
+    next.referrerPolicy = 'no-referrer';
+    next.src = src;
+    if (next.decode) next.decode().then(show, show); else show(); // the photo before it stays until this one can be drawn
   },
   'edit-product': (button, id) => withForm(f => { const p = productById(id); if (p) f.product(p); }),
   'clear-cache': () => void clearCache().then(() => { if (route().path === '/diagnostics') withSettings(s => s.show('/diagnostics')); toast('Cached Amazon data cleared.'); }),

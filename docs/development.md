@@ -88,7 +88,7 @@ A push to `main` does not do these:
 | `public/index.html` | The three panels, the menu, icons, meta CSP |
 | `public/app.js` | Hash routes, live search, products, saved lists, cart, popovers |
 | `public/panels.js` | Folding panels and product sections, and the product's full screen (a small classic script, so folded panels are folded from the first frame) |
-| `public/motion.js` | The few animations that need script (rolling numbers, cart lines opening and folding); the rest is CSS |
+| `public/motion.js` | The few animations that need script (rolling numbers, cart lines making room, photos kept across a redraw); the rest is CSS |
 | `public/settings.js` | The settings window: Your data (`data.js`, `sync-ui.js`), How it works (`guide.js`), Privacy (read from `privacy.html`), Diagnostics (`diagnostics.js`) |
 | `public/forms.js` | Add or edit a product, name a list (loaded on first use) |
 | `public/search.js` | Search filters and next-page preload (loaded when a search starts) |

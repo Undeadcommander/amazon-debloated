@@ -378,3 +378,18 @@ test('a filtered search asks Amazon with its refinement string', async () => {
   assert.deepEqual(Object.fromEntries(url.searchParams), { k: 'usb c cable', rh: 'p_123:3271|234478,p_36:-1000', page: '2', s: 'price-asc-rank' });
   assert.equal(urls[1], 'https://www.amazon.com/s?k=lamp');
 });
+
+test('the "Frequently returned" warning is read from Amazon\'s hidden per-offer badge, and nothing else counts', () => {
+  const badge = (id, inner) => `<div id="${id}" class="a-section a-spacing-none aok-hidden"><div class="a-box ripers-hrr-badge-with-icon"><div class="a-box-inner"><div class="ripers-hrr-badge-icon"><img alt="" src="x.png"></div><div class="a-section ripers-hrr-badge-text-container"><h2 class="a-spacing-none ripers-hrr-badge-title">${inner}</div></div></div></div>`;
+  const read = (inner, asin = 'B0CM2ZG9TX') => { const html = `<html><body><span id="productTitle">Watch</span><div id="productNostosBadge_feature_div"> </div><div id="buyingOptionRipersBadge_feature_div">${inner}</div><p>Low Returns: customers usually keep items from this brand</p></body></html>`; return parseProduct(documentOf(html), html, asin).returns; };
+  const plain = '<p><span class="a-text-bold">Frequently returned item</span></p> </h2> <div><p><span class="a-text-italic">Check the product details and customer reviews to learn more about this item.</span></p></div>';
+  const fit = '<p><span class="a-text-bold">Frequently returned</span><span> due to poor fit</span></p></h2>';
+  assert.deepEqual(read(badge('NEW_1_ripers_badge', plain)), { title: 'Frequently returned item', note: 'Check the product details and customer reviews to learn more about this item.' });
+  assert.deepEqual(read(badge('NEW_1_ripers_badge', fit)), { title: 'Frequently returned due to poor fit', note: null });
+  assert.equal(read(badge('USED_1_ripers_badge', plain)), null, 'only the used offer has it');
+  assert.equal(read(badge('RENEWED_1_ripers_badge', plain)), null);
+  assert.equal(read(`</div><div id="buyingOptionRipersInlineBadge_feature_div">${badge('USED_1_ripers_badge', plain)}`), null, 'nor in the inline place');
+  assert.equal(read(badge('USED_1_ripers_badge', plain) + badge('NEW_1_ripers_badge', fit))?.title, 'Frequently returned due to poor fit');
+  assert.equal(read(badge('NEW_1_ripers_badge', '<p>Customers usually keep this item</p></h2>')), null);
+  assert.equal(read(''), null);
+});

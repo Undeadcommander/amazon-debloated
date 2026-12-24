@@ -9,7 +9,7 @@
   --bg: #dfe4d8; --paper: #fff; --ink: #1a231c; --ink2: #35443a; --muted: #566055; --line: #e2e6dc; --line2: #bfc7b6; --soft: #eef1e9;
   --accent: #c2481f; --accent2: #a53a16; --onacc: #fff; --danger: #a32f18; --shade: #1a231c33;
   --tray: #1d3227; --trayin: #2b4436; --tink: #eff5ec; --tmut: #b3c5b7; --tacc: #ff9d70; --tacc2: #ffb592; --tonacc: #2a1409;
-  --photo: #fff; --ease: cubic-bezier(.2, .8, .3, 1);
+  --photo: #fff; --ease: cubic-bezier(.2, .8, .3, 1); --glide: cubic-bezier(.3, .1, .2, 1);
 }
 :root[data-theme="dark"] {
   color-scheme: dark;
@@ -241,6 +241,9 @@ svg.thumb { width: 62%; height: 62%; fill: none; }
 .save.saved .icon { fill: currentColor; }
 .note { padding: 10px 12px; border-radius: 10px; background: var(--soft); overflow-wrap: anywhere; }
 .note strong { display: block; font-size: 13px; }
+.returns { display: flex; gap: 10px; color: var(--muted); font-size: 13px; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--danger) 45%, transparent); }
+.returns .icon { flex: none; width: 20px; height: 20px; color: var(--danger); }
+.returns strong { color: var(--ink); line-height: 20px; }
 .seller, .mine { color: var(--muted); font-size: 13px; }
 .seller .text-button { white-space: nowrap; }
 .mine { display: flex; gap: 16px; margin-top: -8px; }
@@ -289,9 +292,8 @@ svg.thumb { width: 62%; height: 62%; fill: none; }
 .tray, .sumbar { --ink: var(--tink); --ink2: var(--tink); --muted: var(--tmut); --soft: var(--trayin); --line: var(--trayin); --line2: var(--trayin); --accent: var(--tacc); background: var(--tray); color: var(--tink); }
 .tray-head { display: flex; align-items: center; justify-content: space-between; flex: none; height: 62px; padding: 0 16px; }
 .tray-head h2 { font-size: 20px; letter-spacing: -.02em; }
-.tlist { flex: 1; min-height: 0; padding: 0 max(4px, 14px - var(--sb, 0px)) 0 14px; }
+.tlist { position: relative; flex: 1; min-height: 0; padding: 0 max(4px, 14px - var(--sb, 0px)) 0 14px; }
 .cart-item { display: grid; grid-template-columns: 52px minmax(0, 1fr) auto; align-items: center; gap: 4px 12px; padding: 11px 0; border-bottom: 1px solid var(--line); }
-.cart-item.moving { overflow: hidden; }
 .cart-item > .product-art { grid-row: 1 / 3; width: 52px; height: 52px; padding: 3px; border-radius: 9px; box-shadow: none; }
 .cart-item .thumb { border-radius: 6px; }
 .cart-name { grid-column: 2 / 4; overflow: hidden; font-size: 13px; font-weight: 550; text-decoration: none; text-overflow: ellipsis; white-space: nowrap; }
@@ -489,7 +491,7 @@ dialog.viewer[open] { display: flex; flex-direction: column; transform: none; }
   .product-meta .rating { gap: 3px; font-size: 12px; }
   .pill .icon { display: none; }
 }
-@media (min-width: 861px) and (max-height: 600px) { .tray { overflow-y: auto; } .tlist { flex: none; overflow: visible; } }
+@media (min-width: 861px) and (max-height: 600px) { .tray { overflow: hidden auto; } .tlist { flex: none; overflow: visible; } }
 
 /* ---- Folded panels and the full screen (panels.js) ---- */
 .rail, .full-exit { display: none; }
@@ -501,9 +503,10 @@ dialog.viewer[open] { display: flex; flex-direction: column; transform: none; }
   .mid { container-type: inline-size; } /* the product lays itself out by the room it has, not by the window */
   .full-toggle { position: absolute; z-index: 1; top: -8px; right: -8px; }
   .full-toggle + * { padding-right: 40px; }
-  @container (max-width: 760px) { .detail, .detail-more { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 24px; } }
-  @container (min-width: 960px) { .detail, .detail-more { grid-template-columns: minmax(0, 1fr) minmax(0, 36%); gap: 36px; } }
-  @container (min-width: 761px) { #gallery-main, .detail.waiting .product-art { max-height: calc(100dvh - 230px); } }
+  /* No steps in between, so it flows while a panel folds. */
+  .detail, .detail-more { grid-template-columns: minmax(0, 1fr) max(36%, min(50% - 12px, 300px)); gap: clamp(24px, 4cqi, 36px); }
+  .detail-info h1 { font-size: clamp(22px, 2cqi, 28px); }
+  #gallery-main, .detail.waiting .product-art { max-height: calc(100dvh - 230px); }
   @container (max-width: 600px) {
     .detail, .detail-more { grid-template-columns: minmax(0, 1fr); }
     .detail-more { gap: 22px; }
@@ -519,27 +522,36 @@ dialog.viewer[open] { display: flex; flex-direction: column; transform: none; }
   .fold-cart .work { --c: 56px; }
   /* What is folded keeps its size out of sight, so it comes back scrolled to the same place. Clipped, not only hidden:
      scrollIntoView can still scroll a hidden overflow, and would take the rail out of view. */
-  .fold-left .left, .fold-cart .tray { overflow: clip; }
-  .fold-left .left > *, .full .left > * { width: var(--lw); }
-  .fold-cart .tray > *, .full .tray > * { width: var(--cw); }
-  .fold-left .left > :not(.rail), .fold-cart .tray > :not(.rail) { visibility: hidden; }
-  .fold-left .left > .rail, .fold-cart .tray > .rail { position: absolute; z-index: 1; inset: 0; display: flex; flex-direction: column; align-items: center; gap: 14px; width: 100%; padding: 22px 0; border-radius: inherit; font-weight: 650; transition: background-color .15s; }
+  .fold-left .left, .fold-cart .tray, .full .left, .full .tray, .moving .left, .moving .tray { overflow: clip; }
+  .fold-left .left > *, .full .left > *, .moving .left > * { width: var(--lw); }
+  .fold-cart .tray > *, .full .tray > *, .moving .tray > * { width: var(--cw); }
+  .fold-left .left > :not(.rail), .fold-cart .tray > :not(.rail), .full .left > *, .full .tray > * { opacity: 0; visibility: hidden; }
+  .pane > .rail { position: absolute; z-index: 1; inset: 0 auto 0 0; display: flex; flex-direction: column; align-items: center; gap: 14px; width: 56px; padding: 22px 0; border-radius: inherit; font-weight: 650; opacity: 0; visibility: hidden; }
+  .fold-left:not(.full) .left > .rail, .fold-cart:not(.full) .tray > .rail { opacity: 1; visibility: visible; }
   .rail:focus-visible { outline-offset: -3px; }
   .rail-name { writing-mode: vertical-rl; }
   .left.results .if-saved, .left:not(.results) .if-results { display: none; }
   #rail-count { display: grid; place-items: center; min-width: 28px; height: 28px; padding: 0 6px; border-radius: 9px; background: var(--trayin); font-size: 13px; }
 
-  .full .top { display: none; }
-  .full .work { grid-template-columns: 0 minmax(0, 1fr) 0; gap: 0; padding: 0; }
-  .full .left, .full .tray { overflow: clip; visibility: hidden; }
-  .full .left > .rail, .full .tray > .rail { display: none !important; }
+  .full .top, .moving-full .top { overflow: clip; }
+  .full .top { height: 0; opacity: 0; visibility: hidden; }
+  .full .work { grid-template-columns: 0px minmax(0, 1fr) 0px; gap: 0px; padding: 0px; }
   .full .mid { border-radius: 0; }
   .full .full-exit { position: absolute; z-index: 3; top: 16px; right: 20px; display: grid; background: var(--paper); box-shadow: inset 0 0 0 1px var(--line2); }
   .full .full-toggle { display: none; }
   .full .full-toggle + * { padding-right: 0; }
   .full .pd { padding: 32px 80px; }
-  .full .detail, .full .detail-more { width: 100%; max-width: 1240px; margin-inline: auto; }
-  .full .detail-info h1 { font-size: 28px; }
+  .detail, .detail-more { width: 100%; max-width: 1240px; margin-inline: auto; }
+
+  /* Only while a panel folds or the product fills the window (panels.js), so resizing the window never lags. */
+  .moving .work { transition: grid-template-columns .34s var(--glide), gap .34s var(--glide), padding .34s var(--glide); }
+  .moving .top { transition: height .34s var(--glide), opacity .16s .18s, visibility 0s; } /* once there is room for it */
+  .moving .full .top { transition: height .34s var(--glide), opacity .12s, visibility 0s .34s; }
+  .moving .mid { transition: border-radius .34s var(--glide); }
+  .moving .pd { transition: padding .34s var(--glide); }
+  .moving .left > *, .moving .tray > * { transition: opacity .2s .1s, visibility 0s; } /* coming in */
+  .moving .fold-left .left > :not(.rail), .moving .fold-cart .tray > :not(.rail), .moving .full .left > *, .moving .full .tray > *,
+  .moving body:not(.fold-left) .left > .rail, .moving body:not(.fold-cart) .tray > .rail { transition: opacity .12s, visibility 0s .12s; } /* going out */
 }
 @media (hover: hover) { .rail:hover { background: var(--soft); } }
 
@@ -646,13 +658,6 @@ dialog.viewer[open] { display: flex; flex-direction: column; transform: none; }
 
 /* A theme change crossfades (theme.js). */
 ::view-transition-old(root), ::view-transition-new(root) { animation-duration: .22s; }
-/* Folding and the full screen glide (panels.js): each panel moves and is cut to size, never stretched. */
-.moving .left { view-transition-name: left; }
-.moving .mid { view-transition-name: mid; }
-.moving .tray { view-transition-name: tray; }
-::view-transition-group(left), ::view-transition-group(mid), ::view-transition-group(tray) { overflow: clip; border-radius: 18px; animation-duration: .3s; animation-timing-function: var(--ease); }
-::view-transition-old(left), ::view-transition-new(left), ::view-transition-old(mid), ::view-transition-new(mid), ::view-transition-old(tray), ::view-transition-new(tray) { width: 100%; height: 100%; object-fit: cover; object-position: left top; animation-duration: .2s; }
-::view-transition-old(tray), ::view-transition-new(tray) { object-position: right top; }
 @media (prefers-reduced-motion: reduce) {
   *, ::before, ::after, ::backdrop, ::details-content { transition: none !important; animation: none !important; }
   ::view-transition-old(root), ::view-transition-new(root) { animation: none !important; }
