@@ -12,7 +12,7 @@ import { isAsin, imageUrl } from './core.js';
 
 const STOP_ON = new Set(['verify', 'signin', 'permission', 'no-bridge']);
 
-export function createPreloader({ fetchProduct, productCache, store, inflight, prefetching, main, ready, searchFirst = () => false, nextTurn = () => null, win = window,
+export function createPreloader({ fetchProduct, productCache, store, inflight, prefetching, rows, shown, ready, searchFirst = () => false, nextTurn = () => null, win = window,
   hoverMs = 120, startMs = 1000, gapMs = 250, retryMs = 600, restMs = 2 * 60000 }) {
   const doc = win.document;
   const saveData = () => Boolean(win.navigator.connection?.saveData);
@@ -39,8 +39,8 @@ export function createPreloader({ fetchProduct, productCache, store, inflight, p
     finally { if (prefetching.get(asin) === shared) prefetching.delete(asin); }
   }
 
-  const onResults = () => win.location.hash.startsWith('#/search');
-  const cardLink = asin => main.querySelector(`#search-body a.product-art[href="#/product/${asin}"]`);
+  const onResults = shown; // on wide screens results stay on screen beside a product
+  const cardLink = asin => rows.querySelector(`.product-title[href="#/product/${asin}"]`);
   const asinOf = link => link.getAttribute('href').slice(10).toUpperCase();
   // Results on or near the screen (half a screen either way) go first. No layout reads: the browser tells us.
   const near = new Set();
@@ -108,7 +108,7 @@ export function createPreloader({ fetchProduct, productCache, store, inflight, p
   // ---- Photos: the product page's main photo, from the card's own photo id ----
   const photoLog = [];
   function warmPhoto(asin, link = cardLink(asin)) {
-    const id = link?.closest('.product')?.querySelector('a.product-art img')?.getAttribute('src')?.match(/\/images\/I\/([A-Za-z0-9+%-]{6,40})\./)?.[1];
+    const id = link?.closest('.product')?.querySelector('.product-art img')?.getAttribute('src')?.match(/\/images\/I\/([A-Za-z0-9+%-]{6,40})\./)?.[1];
     const src = imageUrl(id, 'detail');
     if (!src || saveData() || photoLog.some(entry => entry.src === src)) return;
     const now = Date.now();
@@ -153,7 +153,7 @@ export function createPreloader({ fetchProduct, productCache, store, inflight, p
 
   // ---- Search results: follow what is on screen ----
   function collect() {
-    const links = onResults() ? [...main.querySelectorAll('#search-body a.product-art[href^="#/product/"]')] : [];
+    const links = onResults() ? [...rows.querySelectorAll('.product-title')] : [];
     if (watcher && (links.length !== watched.length || links.some((link, i) => link !== watched[i]))) {
       watcher.disconnect(); near.clear(); links.forEach(link => watcher.observe(link)); // redrawn cards are new elements
     }
@@ -167,7 +167,7 @@ export function createPreloader({ fetchProduct, productCache, store, inflight, p
   }
   let collectTimer;
   new win.MutationObserver(() => { win.clearTimeout(collectTimer); collectTimer = win.setTimeout(collect, 50); })
-    .observe(main, { childList: true, subtree: true });
+    .observe(rows, { childList: true, subtree: true });
   win.addEventListener('hashchange', collect);
   doc.addEventListener('visibilitychange', () => { if (!doc.hidden && queue.length && !running) schedule(startMs); });
   collect();

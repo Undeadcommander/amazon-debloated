@@ -16,7 +16,7 @@ const FAILURES = {
   offline: 'You’re offline. Connect to the internet and try again.',
   server: 'Couldn’t reach Bare’s server. Try again in a moment.',
 };
-const ACCOUNT_KEY = 'bare-account-v1'; // what the header (account.js) shows: { picture } while signed in
+const ACCOUNT_KEY = 'bare-account-v1'; // what the menu button (account.js) shows: { picture } while signed in
 const PICTURE = /^https:\/\/lh3\.googleusercontent\.com\/[\w\-./=~%]+$/; // same check as account.js and the server
 const validPicture = picture => typeof picture === 'string' && picture.length <= 1000 && PICTURE.test(picture);
 const PRIVACY = 'Google shares your account ID, name and profile picture with Bare, never your email. Bare keeps only a scrambled form of the ID, ignores your name, and shows your picture at the top of the page, loaded straight from Google.';
@@ -27,7 +27,7 @@ const fail = message => { throw new Shown(message); };
 
 /** `ctx`: { app, win, commit(next) → saved? }. Returns { paint, render(outcome), start, actions }. */
 export function createSyncPanel({ app, win, commit, maxText }) {
-  const { dialog, esc } = app;
+  const { dialog, esc, icon, box, openDialog } = app;
   const { document } = win;
   const $ = selector => document.querySelector(selector);
   let sync = null;
@@ -39,11 +39,8 @@ export function createSyncPanel({ app, win, commit, maxText }) {
   // gate.busy counts steps under way (a form being sent, connecting); closing during one waits for it to end.
   let prompted = false; // a locked device asks for the passphrase once per page load by itself
   let beginning = null; // the begin() under way: a second Continue, or start() racing the sign-in redirect, joins it
-  let menuTicket = 0; // the latest open or close of the account menu; an older open that finishes late does nothing
-  /** Explains an error; one that says the session is gone also updates the header and the section. */
+  /** Explains an error; one that says the session is gone also updates the menu and the section. */
   const explain = error => { if (error?.code === 'signed-out') void refreshAccount(); return failure(error); };
-  /** Opens a dialog; the account menu closes first, so the two never fight over focus or Esc. */
-  const openDialog = (title, body) => { closeMenu(); app.openDialog(title, body); };
   const syncOnHere = () => { const meta = sync?.readMeta(); return Boolean(meta?.active && meta.accountId === account?.accountId); };
   const getSync = () => sync ??= createSync({
     win,
@@ -57,8 +54,8 @@ export function createSyncPanel({ app, win, commit, maxText }) {
     storageBroken: () => app.storageProblem,
     status() {
       paint();
-      // Signed out elsewhere, or the session ran out: find out, so the header stops showing the account.
-      if (sync?.status.state === 'signed-out') win.dispatchEvent(new win.Event('bare-account')); // the header counts sync as signed in
+      // Signed out elsewhere, or the session ran out: find out, so the menu stops showing the account.
+      if (sync?.status.state === 'signed-out') win.dispatchEvent(new win.Event('bare-account')); // the menu counts sync as signed in
       if (sync?.status.state === 'signed-out' && !leaving && account?.signedIn !== false) void refreshAccount();
       // The passphrase is needed to do anything: a locked device asks for it at once (closing that signs out, after
       // making sure nothing exists only on this device).
@@ -68,14 +65,13 @@ export function createSyncPanel({ app, win, commit, maxText }) {
     },
   });
 
-  const savedAccount = () => { try { return Boolean(win.localStorage.getItem(ACCOUNT_KEY)); } catch { return false; } };
   const savedPicture = () => { try { const picture = JSON.parse(win.localStorage.getItem(ACCOUNT_KEY))?.picture; return validPicture(picture) ? picture : ''; } catch { return ''; } };
-  /** Keeps the header in step with the session: the picture while signed in, nothing once signed out. */
+  /** Keeps the menu button in step with the session: the picture while signed in, a person icon once signed out. */
   function rememberAccount(signedIn, picture = savedPicture()) {
     try {
       if (signedIn) win.localStorage.setItem(ACCOUNT_KEY, JSON.stringify({ picture: validPicture(picture) ? picture : '' }));
       else win.localStorage.removeItem(ACCOUNT_KEY);
-    } catch { /* storage is off: the header shows Sign in */ }
+    } catch { /* storage is off: the menu shows Sign in */ }
     win.dispatchEvent(new win.Event('bare-account'));
   }
 
@@ -87,7 +83,7 @@ export function createSyncPanel({ app, win, commit, maxText }) {
   };
   const STATUS = {
     syncing: () => 'Syncing…',
-    synced: at => `Up to date${at ? ` · last synced ${ago(at)}` : ''}.`,
+    synced: at => `Up to date${at ? `, last synced ${ago(at)}` : ''}.`,
     offline: () => 'You’re offline. Changes will sync when you’re back online.',
     error: () => 'Couldn’t reach Bare’s server. Bare will try again shortly.',
     storage: () => 'This browser isn’t letting Bare save, so sync is paused.',
@@ -105,40 +101,40 @@ export function createSyncPanel({ app, win, commit, maxText }) {
   const button = (action, label, kind = 'secondary') => `<button class="button ${kind}" data-action="data:${action}">${label}</button>`;
 
   function paint() {
-    if (menu()?.hidden === false) paintMenu();
-    const box = $('#sync-section');
-    if (!box) return;
-    const previous = box.dataset.layout;
-    box.dataset.layout = '';
-    if (!account?.available) { box.hidden = Boolean(account); box.innerHTML = account ? '' : '<p class="muted">Checking sync…</p>'; return; }
-    box.hidden = false;
+    if (app.menu?.classList.contains('show')) paintMenu();
+    const section = $('#sync-section');
+    if (!section) return;
+    const previous = section.dataset.layout;
+    section.dataset.layout = '';
+    if (!account?.available) { section.hidden = Boolean(account); section.innerHTML = account ? '' : '<p class="muted">Checking sync…</p>'; return; }
+    section.hidden = false;
     const meta = getSync().readMeta(), status = getSync().status;
-    const head = '<h2 class="diag-title">Sync with Google <span class="muted">(optional)</span></h2>';
+    const tools = html => `<div class="data-tools">${html}</div>`;
     if (meta?.active && account.signedIn && meta.accountId === account.accountId) {
       if (status.state === 'locked') {
         const fix = status.reason === 'setup' ? button('sync-start-over', 'Choose a passphrase', '') : button('sync-unlock', 'Unlock', '');
-        box.innerHTML = `${head}<p class="sync-status" role="status">${LOCKED[status.reason] || LOCKED.unlock}</p><div class="data-tools">${fix}${button('sync-signout', 'Sign out')}</div>`;
+        section.innerHTML = `<div><h3>Sync is locked on this device</h3><p class="muted sync-status" role="status">${(LOCKED[status.reason] || LOCKED.unlock).replace('Sync is locked on this device. ', '')}</p></div>${tools(`${fix}${button('sync-signout', 'Sign out')}`)}`;
         return;
       }
       const text = (STATUS[status.reason] || STATUS[status.state] || STATUS.syncing)(status.at);
       const startOver = status.reason === 'damaged' ? button('sync-start-over', 'Start over') : '';
       const layout = `on:${Boolean(startOver)}`;
       if (previous === layout) { // only the status changed: keep the buttons, and the focus on them
-        box.querySelector('.sync-status').textContent = text;
-        box.dataset.layout = layout;
+        section.querySelector('.sync-status').textContent = text;
+        section.dataset.layout = layout;
         return;
       }
-      box.dataset.layout = layout;
-      box.innerHTML = `${head}<p class="sync-status" role="status">${esc(text)}</p><p class="muted data-note">Your products, notes, lists and cart stay the same on every device where you sign in and unlock. Deleting something here deletes it there too.</p>
-        <div class="data-tools">${button('sync-now', 'Sync now')}${startOver}${button('sync-signout', 'Sign out')}</div>
-        <h3 class="sync-subhead">End-to-end encrypted</h3><p class="muted data-note">Your items are encrypted on this device before they’re sent. Bare’s server and Google can’t read them; only your devices with your sync passphrase or recovery key can.</p>
-        <div class="data-tools">${button('sync-change-pass', 'Change passphrase')}${button('sync-show-recovery', 'Show recovery key')}${button('sync-new-recovery', 'New recovery key')}${startOver ? '' : button('sync-start-over', 'Start over')}${button('sync-delete', 'Delete synced data', 'secondary danger')}</div>`;
+      section.dataset.layout = layout;
+      const link = (action, label, kind = '') => `<button class="text-button ${kind}" data-action="data:${action}">${label}</button>`;
+      section.innerHTML = `<div><h3>Sync is on</h3><p class="sync-status" role="status">${esc(text)}</p><p class="muted">Your items are end-to-end encrypted: only your devices with your sync passphrase or recovery key can read them, not Bare’s server and not Google. Deleting something here deletes it on your other devices too.</p></div>
+        ${tools(`${button('sync-now', 'Sync now', '')}${startOver}${button('sync-signout', 'Sign out')}`)}
+        <div class="links">${link('sync-change-pass', 'Change passphrase')}${link('sync-show-recovery', 'Show recovery key')}${link('sync-new-recovery', 'New recovery key')}${startOver ? '' : link('sync-start-over', 'Start over')}${link('sync-delete', 'Delete synced data')}</div>`;
       return;
     }
-    const was = meta && !meta.active ? '<p class="muted">You’re signed out of sync on this device. Your items are still here.</p>' : '';
+    const was = meta && !meta.active ? '<p>You’re signed out of sync on this device. Your items are still here.</p>' : '';
     const go = account.signedIn ? `${button('sync-connect', 'Continue', '')}${button('account-signout', 'Sign out')}` : '<a class="button" href="./auth/google/start">Sign in with Google</a>';
     const finish = account.signedIn ? '<p class="sync-status" role="status">You’re signed in. Enter your sync passphrase, or choose one, to finish: Bare needs it before it can do anything with your account.</p>' : '';
-    box.innerHTML = `${head}${account.signedIn ? finish : was}<p class="data-note">Keep your products, lists and cart the same on your phone and computer. They’re end-to-end encrypted with a sync passphrase only you know. ${PRIVACY} <a class="text-button" href="./privacy.html">What Bare stores</a></p><div class="data-tools">${go}</div>`;
+    section.innerHTML = `<div><h3>Sync with Google</h3>${account.signedIn ? finish : was}<p class="muted">Keep your products, lists and cart the same on your phone and computer. They’re end-to-end encrypted with a sync passphrase only you know. ${PRIVACY} <a class="text-button" href="./privacy.html" target="_blank" rel="noopener">What Bare stores</a></p></div>${tools(go)}`;
   }
 
   function refreshAccount() {
@@ -159,84 +155,54 @@ export function createSyncPanel({ app, win, commit, maxText }) {
     return promise;
   }
 
-  // ---- The account menu: the Sign in button or profile picture at the top right ----
-  /** What the menu says about sync on this device, and the one button that moves it on. */
+  // ---- The account part of the menu at the top right (app.js opens and closes the menu) ----
+  const accountMenu = () => $('#account-menu'); // shown by account.js while someone is signed in
+  /** What the menu says about sync on this device, and the one button that moves it on, if it needs one. */
   function summary() {
     const meta = getSync().readMeta(), status = getSync().status;
     if (!(meta?.active && meta.accountId === account.accountId)) return { text: 'Enter your sync passphrase, or choose one, to finish signing in.', next: button('sync-connect', 'Continue', '') };
     if (status.state === 'locked') return { text: LOCKED[status.reason] || LOCKED.unlock, next: status.reason === 'setup' ? button('sync-start-over', 'Choose a passphrase', '') : button('sync-unlock', 'Unlock', ''), on: true };
-    return { text: (STATUS[status.reason] || STATUS[status.state] || STATUS.syncing)(status.at), next: button('sync-now', 'Sync now', ''), on: true };
+    return { text: (STATUS[status.reason] || STATUS[status.state] || STATUS.syncing)(status.at), next: '<button class="text-button" data-action="data:sync-now">Sync now</button>', on: true };
   }
-
-  // A dropdown under the button, not a dialog: it closes on a click outside it, on Esc, on any choice and on navigation.
-  const menu = () => $('#account-menu');
-  const triggers = () => [...document.querySelectorAll('#account-sign-in, #account-avatar')];
-  function showMenu(html, layout) {
-    const el = menu();
-    if (!el) return;
-    const hadFocus = el.contains(document.activeElement);
-    el.innerHTML = html;
-    el.dataset.layout = layout;
-    const opening = el.hidden;
-    el.hidden = false;
-    triggers().forEach(b => b.setAttribute('aria-expanded', 'true'));
-    if (opening || hadFocus) el.querySelector('button, a')?.focus();
-    const image = el.querySelector('.account-head img');
-    image?.addEventListener('load', () => image.parentNode.classList.add('has-picture'));
-    if (image?.complete && image.naturalWidth) image.parentNode.classList.add('has-picture');
-  }
-  /** Fills the menu from what is known now. When only the sync status changed, only that text changes (focus stays). */
+  /** Fills it from what is known now. When only the sync status changed, only that text changes (focus stays). */
   function paintMenu() {
-    if (!account?.available) {
-      const known = savedAccount();
-      return showMenu(`<p class="account-menu-title">${known ? 'Your account' : 'Sign in'}</p><p class="muted">Can’t reach Bare’s server right now. Check your connection and try again. Your items are safe on this device.</p>${known ? '<div class="account-links"><button class="menu-item" data-action="data:account-settings">Account settings</button></div>' : ''}`, 'unavailable');
+    const el = accountMenu();
+    if (!el || (account?.available && !account.signedIn)) return;
+    const { text, next, on } = account?.available ? summary() : { text: 'Can’t reach Bare’s server right now. Check your connection and try again. Your items are safe on this device.' };
+    const layout = `${next}:${on}`;
+    if (el.dataset.layout !== layout) {
+      const leave = next === undefined ? '' : `<button class="menu-item" data-action="data:${on ? 'sync-signout' : 'account-signout'}">${icon('exit')}Sign out</button>`;
+      const focused = el.contains(document.activeElement);
+      el.innerHTML = `<div class="account-head"><strong>Signed in with Google</strong><p class="muted" id="account-sync" role="status"></p>${next ?? ''}</div>${leave}`;
+      el.dataset.layout = layout;
+      if (focused) el.querySelector('button')?.focus();
     }
-    if (!account.signedIn) {
-      return showMenu(`<p class="account-menu-title">Sync with Google</p><p>Keep your products, lists and cart the same on your phone and computer, end-to-end encrypted with a sync passphrase only you know.</p><p class="muted">${PRIVACY} <a class="text-button" href="./privacy.html">What Bare stores</a></p><div class="account-actions"><a class="button" href="./auth/google/start">Continue with Google</a></div>`, 'out');
-    }
-    const picture = savedPicture(), { text, next, on } = summary();
-    const layout = `in:${next}:${on}:${picture}`;
-    if (menu().dataset.layout === layout && !menu().hidden) { $('#account-sync').textContent = text; return; }
-    showMenu(`<div class="account-head"><span class="avatar"><svg class="icon" aria-hidden="true"><use href="#i-user"/></svg>${picture ? `<img src="${esc(picture)}" alt="" referrerpolicy="no-referrer">` : ''}</span><div><strong>Signed in with Google</strong><p class="muted" id="account-sync" role="status">${esc(text)}</p></div></div>
-      <div class="account-actions">${next}</div>
-      <div class="account-links"><button class="menu-item" data-action="data:account-settings">Account settings</button><button class="menu-item sign-out" data-action="data:${on ? 'sync-signout' : 'account-signout'}">Sign out</button></div>`, layout);
+    $('#account-sync').textContent = text;
   }
-  function closeMenu(focus = false) {
-    menuTicket++; // an open still waiting for the server is cancelled
-    const el = menu();
-    if (!el || el.hidden) return;
-    el.hidden = true; // emptied on the next open, so a link clicked just now still follows
-    triggers().forEach(b => b.setAttribute('aria-expanded', 'false'));
-    if (focus) triggers().find(b => !b.hidden)?.focus();
-  }
-  document.addEventListener('click', event => {
-    const el = menu();
-    if (!el || event.target.closest?.('#account-sign-in, #account-avatar')) return; // the button toggles it
-    if (el.hidden || !el.contains(event.target) || event.target.closest('a, button')) closeMenu(); // hidden: cancels a late open
-  });
-  document.addEventListener('keydown', event => { if (event.key === 'Escape' && !dialog.open && menu()?.hidden === false) { event.preventDefault(); closeMenu(true); } });
-  win.addEventListener('hashchange', () => closeMenu());
   win.addEventListener('online', () => { if (account && !account.available) void refreshAccount(); });
-  // Another tab signed in or out: what this tab knew is stale, so ask again (the header itself is repainted by account.js).
+  // Another tab signed in or out: what this tab knew is stale, so ask again (the menu button itself is repainted by account.js).
   win.addEventListener('storage', event => {
     if (event.key === 'bare-sync-v1') return paint(); // sync turned on or off in another tab
     if (event.key !== ACCOUNT_KEY && event.key !== null) return;
-    closeMenu();
     accountEpoch++;
     void refreshAccount();
   });
 
+  /** The menu opened while signed in: ask how things are now; another tab, or an expired session, may have changed it. */
   async function openAccount() {
-    if (menu()?.hidden === false) return closeMenu(true);
-    const ticket = ++menuTicket;
-    await refreshAccount(); // always ask: another tab, or an expired session, may have changed it
-    if (ticket !== menuTicket || dialog.open) return; // closed, navigated or a dialog opened meanwhile
+    if (account) paintMenu();
+    await refreshAccount();
     paintMenu();
   }
-  function openSettings() {
-    closeMenu();
-    if (app.route().path === '/settings') $('#sync-section')?.scrollIntoView({ block: 'start' });
-    else win.location.hash = '/settings';
+  /** "Sign in to sync" in the menu. */
+  async function openSignIn() {
+    const hash = win.location.hash;
+    await refreshAccount();
+    if (dialog.open || hash !== win.location.hash) return; // moved on meanwhile
+    if (!account?.available) return openDialog('Sync with Google', '<p>Can’t reach Bare’s server right now. Check your connection and try again. Your items are safe on this device.</p><div class="form-actions"><button class="button" data-action="close-dialog">OK</button></div>');
+    if (account.signedIn) return begin(); // signed in from another tab meanwhile
+    openDialog('Sync with Google', `<p>Keep your products, lists and cart the same on your phone and computer, end-to-end encrypted with a sync passphrase only you know.</p><p class="muted">${PRIVACY} <a class="text-button" href="./privacy.html" target="_blank" rel="noopener">What Bare stores</a></p><div class="form-actions"><button class="button secondary" data-action="close-dialog">Not now</button><a class="button" href="./auth/google/start">Continue with Google</a></div>`);
+    dialog.querySelector('a.button').focus();
   }
 
   // ---- Dialogs ----
@@ -261,7 +227,7 @@ export function createSyncPanel({ app, win, commit, maxText }) {
     });
     return el;
   }
-  const showToggle = '<label class="check-label"><input type="checkbox" name="show"> Show what I type</label>';
+  const showToggle = `<label class="check-label"><input type="checkbox" name="show">${box}Show what I type</label>`;
 
   /** Another account signed in (another tab) since this page asked: start again from what the server says now. */
   async function switched() {
@@ -534,7 +500,7 @@ export function createSyncPanel({ app, win, commit, maxText }) {
     }
     if (remove) {
       void Promise.resolve(app.clearCache?.()).catch(() => {}); // product pages viewed here
-      if (!commit(emptyState())) { app.render(); return app.toast('Signed out, but Bare couldn’t remove the items on this device. Use Delete all items instead.'); }
+      if (!commit(emptyState())) { app.render(); return app.toast('Signed out, but Bare couldn’t remove the items on this device. Use Delete all items in Your data instead.'); }
     }
     const unreached = 'but Bare couldn’t reach its server to end your session. Sign out again when you’re back online.';
     app.toast(warning || (!reached ? (remove ? `Your items were removed from this browser, ${unreached}` : `This device forgot its key, ${unreached}`) : remove ? 'Signed out. Your items were removed from this browser; they’re safe in your synced account.' : 'Signed out.'));
@@ -560,7 +526,7 @@ export function createSyncPanel({ app, win, commit, maxText }) {
 
   /** Runs when Google sends the person back to #/settings?sync=… */
   async function finishSignIn(outcome) {
-    win.history.replaceState(null, '', '#/settings');
+    win.history.replaceState(win.history.state, '', '#/settings');
     if (outcome !== 'signed-in') {
       if (!account) void refreshAccount(); // so the section stops saying "Checking sync…"
       return app.toast(outcome === 'cancelled' ? 'Sign-in cancelled. Nothing changed.' : outcome === 'busy' ? 'Too many sign-in attempts from your network. Wait a minute, then try again.' : 'Sign-in didn’t work. Please try again.');
@@ -590,7 +556,7 @@ export function createSyncPanel({ app, win, commit, maxText }) {
     },
     actions: {
       'data:account': openAccount,
-      'data:account-settings': openSettings,
+      'data:account-sign-in': openSignIn,
       'data:sync-now': () => { void getSync().syncNow(); },
       'data:sync-connect': begin,
       'data:sync-unlock': begin, // checks what the account needs now: unlock, or a new passphrase

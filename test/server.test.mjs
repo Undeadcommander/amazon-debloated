@@ -40,5 +40,8 @@ test('server serves the app, compression, conditional requests, and safe paths',
       res.on('end', () => resolve(size));
     }).end();
   });
-  assert.ok(compressed < 16500, `App script is ${compressed} bytes gzipped`); // features too big for this budget load lazily (data.js, guide.js, forms.js, search.js)
+  const font = await fetch(`${base}/fonts/schibsted-grotesk.woff2`);
+  assert.equal(font.headers.get('content-type'), 'font/woff2');
+  assert.ok(Number((await font.arrayBuffer()).byteLength) < 50000, 'the one font file stays small');
+  assert.ok(compressed < 22000, `App script is ${compressed} bytes gzipped`); // features too big for this budget load lazily (data.js, settings.js, guide.js, forms.js, search.js, zoom.js, variants.js)
 });

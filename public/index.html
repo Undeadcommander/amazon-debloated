@@ -6,37 +6,74 @@
   <meta name="referrer" content="no-referrer">
   <meta name="darkreader-lock">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#f8f8f5">
+  <meta name="theme-color" content="#dfe4d8">
   <meta name="description" content="A quieter way to shop Amazon. Search live with the free Bare Bridge extension, make lists, and send your cart to Amazon. No account needed, no ads, no affiliate tags.">
   <title>Bare — Amazon, simplified.</title>
   <script src="./theme.js"></script>
   <link rel="icon" href="./favicon.svg" type="image/svg+xml">
+  <link rel="preload" href="./fonts/schibsted-grotesk.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="./styles.css">
   <script type="module" src="./app.js"></script>
   <link rel="modulepreload" href="./core.js">
+  <link rel="modulepreload" href="./motion.js">
   <link rel="modulepreload" href="./bridge.js">
   <link rel="modulepreload" href="./cache.js">
 </head>
-<body>
-  <svg class="sprite" aria-hidden="true"><symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 4.5 4.5"/></symbol><symbol id="i-bookmark" viewBox="0 0 24 24"><path d="M6 4h12v17l-6-4-6 4z"/></symbol><symbol id="i-bag" viewBox="0 0 24 24"><path d="M5 8h14l1 13H4L5 8Z"/><path d="M8 9V6a4 4 0 0 1 8 0v3"/></symbol><symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14m-5-5 5 5-5 5"/></symbol><symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol><symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol><symbol id="i-external" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4 10 14M10 4H4v16h16v-6"/></symbol><symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol><symbol id="i-leaf" viewBox="0 0 24 24"><path d="M20 4C8 2 2 9 6 16c7 4 14-2 14-12ZM5 20 15 10"/></symbol><symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></symbol><symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8.5" r="3.8"/><path d="M4.8 20c.9-3.6 3.8-5.6 7.2-5.6s6.3 2 7.2 5.6"/></symbol><symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.7" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.7" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.7" fill="currentColor" stroke="none"/></symbol><symbol id="i-filter" viewBox="0 0 24 24"><path d="M4 7h9m4 0h3M4 17h3m4 0h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></symbol></svg>
-  <a class="skip-link" href="#main">Skip to content</a>
-  <header class="header">
-    <a class="brand" href="#/" aria-label="Bare home">bare<span class="brand-dot">.</span><span class="brand-caption">amazon, simplified</span></a>
-    <nav aria-label="Main navigation">
-      <a href="#/" data-nav="shop">Browse</a>
-      <a href="#/lists" data-nav="lists"><svg class="icon" aria-hidden="true"><use href="#i-bookmark"/></svg><span>Lists</span></a>
-      <a href="#/cart" data-nav="cart"><svg class="icon" aria-hidden="true"><use href="#i-bag"/></svg><span>Cart</span><span id="cart-count" class="count">0</span></a>
-      <label class="theme-picker" for="theme"><span>Theme</span><select id="theme" name="theme"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option><option value="sand">Sand</option><option value="ocean">Ocean</option></select></label>
-    </nav>
+<body class="app" data-screen="list">
+  <svg class="sprite" aria-hidden="true"><symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 4.5 4.5"/></symbol><symbol id="i-bookmark" viewBox="0 0 24 24"><path d="M6 4h12v17l-6-4-6 4z"/></symbol><symbol id="i-bag" viewBox="0 0 24 24"><path d="M5 8h14l1 13H4L5 8Z"/><path d="M8 9V6a4 4 0 0 1 8 0v3"/></symbol><symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14m-5-5 5 5-5 5"/></symbol><symbol id="i-back" viewBox="0 0 24 24"><path d="M19 12H5m5-5-5 5 5 5"/></symbol><symbol id="i-down" viewBox="0 0 24 24"><path d="m7 10 5 5 5-5"/></symbol><symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol><symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol><symbol id="i-panel" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="3"/><path d="M9.5 4.5v15"/></symbol><symbol id="i-expand" viewBox="0 0 24 24"><path d="M9 4H4v5M15 4h5v5M9 20H4v-5M15 20h5v-5"/></symbol><symbol id="i-shrink" viewBox="0 0 24 24"><path d="M4 9h5V4M20 9h-5V4M4 15h5v5M20 15h-5v5"/></symbol><symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol><symbol id="i-external" viewBox="0 0 24 24"><path d="M8 6h10v10M18 6 6 18"/></symbol><symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol><symbol id="i-star" viewBox="0 0 24 24"><path d="m12 2.5 2.9 6.2 6.8.8-5 4.6 1.3 6.7-6-3.3-6 3.3 1.3-6.7-5-4.6 6.8-.8z" fill="currentColor" stroke="none"/></symbol><symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8.5" r="3.8"/><path d="M4.8 20c.9-3.6 3.8-5.6 7.2-5.6s6.3 2 7.2 5.6"/></symbol><symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.7" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.7" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.7" fill="currentColor" stroke="none"/></symbol><symbol id="i-filter" viewBox="0 0 24 24"><path d="M4 7h9m4 0h3M4 17h3m4 0h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></symbol><symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 6 .4l3-3a4 4 0 0 0-5.7-5.700L12 7M14 10a4 4 0 0 0-6-.4l-3 3a4 4 0 0 0 5.7 5.700L12 17"/></symbol><symbol id="i-phone" viewBox="0 0 24 24"><rect x="7" y="3" width="10" height="18" rx="2"/><path d="M11 18h2"/></symbol><symbol id="i-data" viewBox="0 0 24 24"><path d="M12 4v11m-4-4 4 4 4-4M5 20h14"/></symbol><symbol id="i-exit" viewBox="0 0 24 24"><path d="M14 4H5v16h9M10 12h10m-4-4 4 4-4 4"/></symbol><symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></symbol><symbol id="i-pulse" viewBox="0 0 24 24"><path d="M3 12h4l3-7 4 14 3-7h4"/></symbol><symbol id="i-edit" viewBox="0 0 24 24"><path d="m5 19 1-4L16 5l3 3L9 18z"/></symbol><symbol id="i-bin" viewBox="0 0 24 24"><path d="M5 7h14M9 7V4h6v3M7 7l1 13h8l1-13"/></symbol><symbol id="i-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M9.8 9.500a2.3 2.3 0 1 1 3.2 2.100c-.7.3-1 .8-1 1.600M12 16.300h.01"/></symbol></svg>
+  <a class="skip-link" href="#main" data-action="skip">Skip to content</a>
+  <header class="top">
+    <a class="brand" href="#/" aria-label="Bare home">bare<span class="brand-dot">.</span></a>
+    <form class="field search-form" id="search-form" role="search" autocomplete="off">
+      <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
+      <label for="search" class="sr-only">Search Amazon</label>
+      <input id="search" type="search" name="q" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="suggest-list" placeholder="Search Amazon" autocomplete="off" enterkeyhint="search" maxlength="200">
+      <button class="sq" type="submit" aria-label="Search"><svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></button>
+      <ul id="suggest-list" class="pop suggest" role="listbox" aria-label="Suggestions" hidden></ul>
+    </form>
     <div class="account">
-      <button class="button secondary account-sign-in" id="account-sign-in" type="button" data-action="data:account" aria-expanded="false" aria-controls="account-menu" title="Sign in to sync your items with Google">Sign in</button>
-      <button class="avatar" id="account-avatar" type="button" data-action="data:account" aria-expanded="false" aria-controls="account-menu" aria-label="Your account" title="Your account" hidden><svg class="icon" aria-hidden="true"><use href="#i-user"/></svg></button>
-      <div class="account-menu" id="account-menu" role="dialog" aria-label="Your account" hidden></div>
+      <button class="sq avatar" id="account-avatar" type="button" data-action="menu" aria-haspopup="dialog" aria-expanded="false" aria-controls="menu" aria-label="Menu" title="Menu"><svg class="icon" aria-hidden="true"><use href="#i-user"/></svg></button>
+      <div class="pop menu" id="menu" role="dialog" aria-label="Menu" inert>
+        <button class="menu-item strong" id="account-sign-in" type="button" data-action="data:account-sign-in"><svg class="icon" aria-hidden="true"><use href="#i-user"/></svg>Sign in to sync</button>
+        <div id="account-menu" hidden><div class="account-head"><strong>Signed in with Google</strong><p class="muted" id="account-sync" role="status">Checking sync…</p></div></div>
+        <div class="themes" role="group" aria-label="Theme"><button type="button" class="swatch system" data-theme-choice="system" aria-pressed="true"><span></span>System</button><button type="button" class="swatch light" data-theme-choice="light" aria-pressed="false"><span></span>Light</button><button type="button" class="swatch dark" data-theme-choice="dark" aria-pressed="false"><span></span>Dark</button><button type="button" class="swatch sand" data-theme-choice="sand" aria-pressed="false"><span></span>Sand</button><button type="button" class="swatch ocean" data-theme-choice="ocean" aria-pressed="false"><span></span>Ocean</button></div>
+        <button class="menu-item" type="button" data-action="import"><svg class="icon" aria-hidden="true"><use href="#i-link"/></svg>Add a product by link</button>
+        <a class="menu-item" href="#/settings"><svg class="icon" aria-hidden="true"><use href="#i-data"/></svg>Your data</a>
+        <a class="menu-item" href="#/how"><svg class="icon" aria-hidden="true"><use href="#i-help"/></svg>How it works</a>
+        <a class="menu-item" href="#/privacy"><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg>Privacy</a>
+        <a class="menu-item" href="#/diagnostics"><svg class="icon" aria-hidden="true"><use href="#i-pulse"/></svg>Diagnostics</a>
+      </div>
     </div>
   </header>
   <script src="./account.js"></script>
-  <main id="main" tabindex="-1"></main>
-  <footer class="footer"><span><strong>Less scrolling. More living.</strong> No account needed, no API key, no ads, no affiliate tags.</span><span>Independent of Amazon · Saved on this device <a class="text-button" href="#/settings">Your data</a> <a class="text-button" href="./privacy.html">Privacy</a> <a class="text-button" href="#/diagnostics">Diagnostics</a> <button class="text-button" data-action="about">How it works <span aria-hidden="true">↗</span></button></span></footer>
+  <script src="./panels.js"></script>
+  <main id="main" class="work" tabindex="-1">
+    <section class="pane left" id="left" aria-labelledby="left-title" tabindex="-1">
+      <h2 class="sr-only" id="left-title">Saved</h2>
+      <button class="rail" type="button" data-action="fold-left" aria-expanded="false" aria-controls="left" title="Show products"><svg class="icon" aria-hidden="true"><use href="#i-panel"/></svg><span class="sr-only">Show</span><span class="rail-name if-results">Results</span><span class="rail-name if-saved">Saved</span></button>
+      <div class="left-head"><nav class="seg" aria-label="Products"><a href="#/search" data-tab="results">Results</a><a href="#/" data-tab="saved" aria-current="page">Saved</a></nav><button class="sq fold wide-only" type="button" data-action="fold-left" aria-expanded="true" aria-controls="left" aria-label="Hide products" title="Hide products"><svg class="icon" aria-hidden="true"><use href="#i-panel"/></svg></button></div>
+      <div class="tools" id="tools"></div>
+      <label class="field saved-search" id="saved-search" hidden><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><span class="sr-only">Search saved products</span><input id="saved-q" type="search" placeholder="Search saved" autocomplete="off" maxlength="200"></label>
+      <p class="sr-only" id="left-status" role="status"></p>
+      <div class="rows scroll" id="rows"></div>
+      <a class="dock sumbar" id="sumbar" href="#/cart"><svg class="icon" aria-hidden="true"><use href="#i-bag"/></svg><strong>Cart</strong><span class="muted"><span id="cart-count">0</span> <span id="cart-word">items</span></span><b id="cart-sum"></b><svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></a>
+    </section>
+    <section class="pane mid" id="mid" aria-label="Product" tabindex="-1">
+      <a class="back" id="back" href="#/" data-action="back"><svg class="icon" aria-hidden="true"><use href="#i-back"/></svg><span>Saved</span></a>
+      <button class="sq full-exit" type="button" data-action="full" aria-label="Exit full screen" title="Exit full screen (Esc)"><svg class="icon" aria-hidden="true"><use href="#i-shrink"/></svg></button>
+      <div class="pd scroll" id="detail"></div>
+      <div class="dock buy" id="buy"></div>
+    </section>
+    <aside class="pane tray" id="tray" aria-labelledby="tray-title" tabindex="-1">
+      <button class="rail" type="button" data-action="fold-cart" aria-expanded="false" aria-controls="tray" title="Show cart"><svg class="icon" aria-hidden="true"><use href="#i-panel"/></svg><span class="sr-only">Show</span><span class="rail-name">Cart</span><b id="rail-count">0</b></button>
+      <div class="tray-head"><h2 id="tray-title">Cart</h2><span class="muted" id="cart-items">0 items</span><button class="sq fold wide-only" type="button" data-action="fold-cart" aria-expanded="true" aria-controls="tray" aria-label="Hide cart" title="Hide cart"><svg class="icon" aria-hidden="true"><use href="#i-panel"/></svg></button><a class="sq" id="close-cart" href="#/" data-action="back" aria-label="Close cart"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></a></div>
+      <div class="tlist scroll" id="cart-list" role="list"></div>
+      <div class="summary" id="cart-pay"></div>
+    </aside>
+  </main>
+  <div class="scrim" id="scrim"></div>
+  <div class="pop" id="pop" inert></div>
+  <dialog class="win" id="window" aria-labelledby="window-title"></dialog>
   <dialog id="dialog" aria-labelledby="dialog-title"></dialog>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
   <noscript><p class="no-script">Enable JavaScript to search Amazon, keep lists, and use your shopping cart.</p></noscript>

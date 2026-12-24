@@ -3,7 +3,7 @@
 //   extension read them from Amazon's sidebar. Applying one asks Amazon again with its own refinement string (`rh`), so
 //   the results are the ones amazon.com would show.
 // - Preload: the next page of results loads quietly while the person looks at this one. Best effort, always silent.
-import { searchHash, priceRange, withPrice, imageUrl, searchParams } from './core.js';
+import { searchHash, priceRange, withPrice, imageUrl } from './core.js';
 
 const SHOWN_SECTIONS = 6;
 const SHOWN_OPTIONS = 8;
@@ -13,9 +13,8 @@ const priceLabel = ({ min, max }) => min != null && max != null ? `${dollars(min
 
 /** `app` is the main script's helpers and search state. */
 export function createSearchExtras(app, shown = null) {
-  const { esc, icon, empty, searchKey } = app;
+  const { esc, icon, box, message, searchKey } = app;
   const win = app.win || globalThis; // tests pass a jsdom window
-  let open = false, openFor = ''; // the filter panel on narrow screens, closed again for a new query
 
   /** The filters in effect: what Amazon marks selected, plus a custom price range it may not list. Each links to its removal. */
   function applied(result, { rh }) {
@@ -28,32 +27,62 @@ export function createSearchExtras(app, shown = null) {
 
   function priceForm(rh) {
     const range = priceRange(rh) ?? {};
-    const field = (name, label, hint, value) => `<label><span class="sr-only">${label}</span><input name="${name}" type="number" inputmode="decimal" min="0" max="100000" step="any" placeholder="${hint}" value="${value ?? ''}"></label>`;
-    return `<form class="price-form" id="price-form" aria-label="Custom price range" novalidate>${field('min', 'Minimum price', '$ Min', range.min)}<span aria-hidden="true">–</span>${field('max', 'Maximum price', '$ Max', range.max)}<button class="button secondary" type="submit">Go</button></form>`;
+    const field = (name, label, hint, value) => `<label><span class="sr-only">${label}</span><input name="${name}" data-key="${name}" type="number" inputmode="decimal" min="0" max="100000" step="any" placeholder="${hint}" value="${value ?? ''}"></label>`;
+    return `<form class="price-form" id="price-form" aria-label="Custom price range" novalidate>${field('min', 'Minimum price', '$ Min', range.min)}<span class="muted" aria-hidden="true">to</span>${field('max', 'Maximum price', '$ Max', range.max)}<button class="button secondary" type="submit">Go</button></form>`;
   }
 
-  /** The sidebar's contents. Sections with a choice made, the price, and the first few stay open; long lists fold after 8 (20 small chips). */
-  function sidebar(filters, { q, sort, rh }) {
+  /** Amazon's filters. Sections with a choice made, the price, and the first few stay open; long lists fold after 8 (20 small ones). */
+  function sections(filters, { q, sort, rh }) {
     const href = o => esc(searchHash(o.q ?? q, 1, sort, o.rh));
-    const sections = filters.map((s, i) => {
-      const compact = s.options.length > 0 && s.options.every(o => o.label.length <= 5); // sizes and counts: a grid of small chips
-      const list = options => `<ul class="filter-list${compact ? ' compact' : ''}">${options.map(o => `<li><a class="filter-option${s.multi ? ' check' : ''}" href="${href(o)}" aria-current="${o.selected}">${esc(o.label)}</a></li>`).join('')}</ul>`;
+    return filters.map((s, i) => {
+      const compact = s.options.length > 0 && s.options.every(o => o.label.length <= 5); // sizes and counts: four to a row
+      const list = options => `<ul class="filter-list${compact ? ' compact' : ''}">${options.map(o => `<li><a class="opt filter-option ${s.multi ? 'check' : 'radio'}" href="${href(o)}" data-key="${esc(`${s.key}:${o.label}`)}" aria-current="${o.selected}">${box}${esc(o.label)}</a></li>`).join('')}</ul>`;
       const shown = compact ? 20 : SHOWN_OPTIONS;
       const more = s.options.slice(shown);
       const chosen = s.options.some(o => o.selected) || (s.key === 'p_36' && Boolean(priceRange(rh)));
-      const clear = s.clear ?? (s.key === 'p_36' ? withPrice(rh, null, null) : null);
-      return `<details class="filter"${i < SHOWN_SECTIONS || chosen || ALWAYS_OPEN.includes(s.key) ? ' open' : ''}><summary>${esc(s.title)}</summary>
-        ${s.options.length ? list(s.options.slice(0, shown)) : ''}${more.length ? `<details class="filter-more"${more.some(o => o.selected) ? ' open' : ''}><summary><span class="more">See ${more.length} more</span><span class="less">See less</span></summary>${list(more)}</details>` : ''}
-        ${s.key === 'p_36' ? priceForm(rh) : ''}${clear != null && chosen ? `<a class="text-button filter-clear" href="${esc(searchHash(q, 1, sort, clear))}">Clear</a>` : ''}</details>`;
+      return `<details class="filter" data-key="${esc(s.key)}"${i < SHOWN_SECTIONS || chosen || ALWAYS_OPEN.includes(s.key) ? ' open' : ''}><summary data-key="${esc(s.key)}">${esc(s.title)}${icon('down')}</summary>${s.options.length ? list(s.options.slice(0, shown)) : ''}${more.length ? `<details class="filter-more" data-key="more:${esc(s.key)}"${more.some(o => o.selected) ? ' open' : ''}><summary data-key="more:${esc(s.key)}"><span class="more">See ${more.length} more</span><span class="less">See less</span>${icon('down')}</summary>${list(more)}</details>` : ''}${s.key === 'p_36' ? priceForm(rh) : ''}</details>`;
     }).join('');
-    return `<div class="filters-head"><h2>Filters</h2>${rh ? `<a class="text-button" href="${esc(searchHash(q, 1, sort))}">Clear all</a>` : ''}</div>${sections}`;
+  }
+
+  /** Where the option with this `data-key` leads from these results, if they still have it. */
+  function choice(result, { q, sort }, key) {
+    for (const s of result.filters ?? []) for (const o of s.options) if (`${s.key}:${o.label}` === key) return searchHash(o.q ?? q, 1, sort, o.rh);
+    return null;
+  }
+
+  /** The filter panel: Amazon's filters, and Bare's own switch for sponsored results. */
+  function panel(result, params, { sponsored, on }) {
+    const { q, sort, rh } = params, filters = result.filters ?? [];
+    return `<div class="sheet-head"><h2>Filters</h2><button class="sq" data-action="close-pop" aria-label="Close filters">${icon('close')}</button></div>
+      <div class="filter-scroll sheet-body scroll">${filters.length ? sections(filters, params) : `<p class="muted hint-line">${result.filters === null ? 'Update Bare Bridge to use Amazon’s filters.' : 'Amazon has no filters for this search.'}</p>`}
+      <div class="sponsored"><button class="opt switch" role="switch" data-action="toggle-sponsored" data-key="sponsored" aria-checked="${on}">Show sponsored results${sponsored ? ` (${sponsored})` : ''}<i></i></button></div></div>
+      <div class="sheet-foot">${rh ? `<a class="button secondary" data-key="clear" href="${esc(searchHash(q, 1, sort))}">Clear</a>` : '<button class="button secondary" disabled>Clear</button>'}<button class="button" data-action="close-pop">Show results</button></div>`;
+  }
+
+  /** New results while the panel is open: the same panel with the new choices, where the person left it. */
+  function redraw(el, html) {
+    const top = el.querySelector('.filter-scroll').scrollTop, was = new Map([...el.querySelectorAll('details')].map(d => [d.dataset.key, d.open]));
+    const active = el.ownerDocument.activeElement, inside = el.contains(active), { key } = active.dataset;
+    const typed = [...el.querySelectorAll('.price-form input')].filter(input => input.value !== input.defaultValue).map(input => [input.name, input.value]);
+    el.innerHTML = html;
+    for (const [name, value] of typed) { const input = el.querySelector(`.price-form [name="${name}"]`); if (input) input.value = value; }
+    for (const d of el.querySelectorAll('details')) d.open = was.get(d.dataset.key) ?? d.open;
+    el.querySelector('.filter-scroll').scrollTop = top;
+    if (inside) ([...el.querySelectorAll(':not(details)[data-key]')].find(node => node.dataset.key === key) ?? el.querySelector('.sheet-foot [data-action]')).focus({ preventScroll: true }); // the choice may be gone
   }
 
   /** Removable chips above the results, so applied filters stay visible while the panel is closed. */
-  function chips(list, { q, sort }) {
+  function chips(result, params) {
+    const { q, sort } = params, list = applied(result, params);
     if (!list.length) return '';
     return `<div class="applied" role="group" aria-label="Applied filters">${list.map(a => `<a class="chip" href="${esc(searchHash(q, 1, sort, a.rh))}" aria-label="Remove filter ${esc(a.section)}: ${esc(a.label)}">${esc(a.label)}${icon('close')}</a>`).join('')}<a class="text-button" href="${esc(searchHash(q, 1, sort))}">Clear all</a></div>`;
   }
+  /** An older Bare Bridge ignores filters and sends none back: say so. */
+  const notice = (result, { q, sort, rh }) => rh && result.filters === null ? `<div class="status small" role="status"><p>These results aren’t filtered. Update Bare Bridge to use filters.</p><div class="status-actions"><a class="button secondary" href="${esc(searchHash(q, 1, sort))}">Show all results</a></div></div>` : '';
+  /** What an empty page says when filters are on. */
+  const nothing = ({ q, sort, rh }) => rh ? message('Nothing matches these filters.', 'Remove a filter, or open this search on Amazon.', `<a class="button" href="${esc(searchHash(q, 1, sort))}">Clear filters</a>`) : undefined;
+  /** How many filters are on. `last` is [result, its params]; until those match, the count comes from the last results. */
+  const count = (last, params) => last && params.rh && last[1].q === params.q ? applied(last[0], params).length : 0;
 
   /** The hash for a submitted price form: blank fields leave that end open; reversed bounds are swapped. */
   function priceHash(form, { q, sort, rh }) {
@@ -64,42 +93,12 @@ export function createSearchExtras(app, shown = null) {
   }
 
   win.document.addEventListener('submit', event => {
-    if (event.target.id !== 'price-form' || app.route().path !== '/search') return;
+    if (event.target.id !== 'price-form') return;
     event.preventDefault();
-    win.location.hash = priceHash(event.target, searchParams(app.route().params));
+    for (const input of event.target.querySelectorAll('input')) input.defaultValue = input.value; // no longer being typed
+    const params = app.current();
+    if (params) win.location.hash = priceHash(event.target, params);
   });
-  win.document.addEventListener('click', event => {
-    const button = event.target.closest?.('[data-action="toggle-filters"]');
-    if (!button) return;
-    open = !open;
-    button.setAttribute('aria-expanded', String(open));
-    win.document.querySelector('.search-layout')?.classList.toggle('filters-open', open);
-  });
-
-  /** The pieces of a results page that filters add. Empty strings when there are none. */
-  function parts(result, params) {
-    const { q, sort, rh } = params;
-    if (openFor !== q) { open = false; openFor = q; }
-    const filters = result.filters ?? [];
-    const list = applied(result, params);
-    const all = esc(searchHash(q, 1, sort));
-    return {
-      button: filters.length ? `<button class="button secondary filters-toggle" data-action="toggle-filters" aria-expanded="${open}" aria-controls="filters">${icon('filter')} Filters${list.length ? ` (${list.length})` : ''}</button>` : '',
-      // An older Bare Bridge ignores filters and sends none back.
-      notice: rh && result.filters === null ? `<div class="status" role="status"><p>These results aren’t filtered. Update Bare Bridge to use filters.</p><div class="status-actions"><a class="button secondary" href="${all}">Show all results</a></div></div>` : '',
-      layout: `${filters.length ? ' has-filters' : ''}${open ? ' filters-open' : ''}`,
-      aside: filters.length ? `<aside class="filters" id="filters" aria-label="Filters">${sidebar(filters, params)}</aside>` : '',
-      chips: chips(list, params),
-      empty: rh ? empty('Nothing matches these filters.', 'Remove a filter, or open this search on Amazon.', `<a class="button secondary" href="${all}">Clear filters</a>`) : undefined,
-    };
-  }
-
-  /** While another page of the same search loads, its filters stay in place (inert) so the page doesn't jump. */
-  function loading(shown, params, grid) {
-    const [previous, before] = shown ?? [];
-    if (before?.q !== params.q || !previous.filters?.length) return grid;
-    return `<div class="search-layout has-filters${open ? ' filters-open' : ''}"><aside class="filters" aria-label="Filters" inert>${sidebar(previous.filters, before)}</aside><div class="search-results">${grid}</div></div>`;
-  }
 
   // ---- Preload ----
   const preloading = new Map(); // search key → promise of the result, or null when Amazon didn't answer
@@ -107,9 +106,8 @@ export function createSearchExtras(app, shown = null) {
   const saveData = () => Boolean(win.navigator.connection?.saveData);
 
   function warmPhotos(result) {
-    const kind = (win.devicePixelRatio || 1) > 1 ? 'card2x' : 'card';
     for (const item of result.items.filter(i => !i.sponsored).slice(0, 8)) {
-      const src = imageUrl(item.image, kind);
+      const src = imageUrl(item.image, 'card');
       if (!src) continue;
       const img = new win.Image();
       img.referrerPolicy = 'no-referrer';
@@ -156,13 +154,13 @@ export function createSearchExtras(app, shown = null) {
     retrying.delete(key);
     return retry(key, entry);
   }
-  const here = () => app.route().path === '/search' ? searchParams(app.route().params) : { q: '', page: 0, sort: '', rh: '' };
+  const here = () => app.here() ?? { q: '', page: 0, sort: '', rh: '' }; // the search on screen, if any
   const next = params => ({ ...params, page: params.page + 1 });
 
   /** Starts loading the page after the one shown, if Amazon has one (Bare Bridge serves pages 1–20). */
   function preloadNext(result, params) { if (result.hasNext && params.page < 20) preload(next(params)); }
 
-  const extras = { applied, sidebar, chips, parts, loading, preloadNext, pending: params => preloading.get(searchKey(params)),
+  const extras = { applied, count, sections, choice, panel, redraw, chips, notice, nothing, preloadNext, pending: params => preloading.get(searchKey(params)),
     busy: () => preloading.size > 0, nextTurn }; // a next-page preload goes before product preloads (see preload.js)
 
   // Results painted before this module loaded: defer one microtask so `extras` is assigned in app.js before repainting,
@@ -171,8 +169,9 @@ export function createSearchExtras(app, shown = null) {
   if (shown && app.paint) {
     Promise.resolve().then(() => {
       const key = searchKey(shown[1]);
-      if (searchKey(here()) !== key) return;
-      if (!doc.querySelector('#search-body .search-tools') || doc.querySelector('#search-body > .status.error')) return;
+      const now = app.current();
+      if (!now || searchKey(now) !== key) return;
+      if (!doc.querySelector('#rows > .product:not(.skeleton), #rows > .empty') || doc.querySelector('#rows > .status.error')) return;
       const entry = app.searchCache.get(key);
       if (entry && entry.value !== shown[0]) return;
       app.paint(...shown);

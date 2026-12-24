@@ -1,4 +1,4 @@
-// "Your data" (#/settings), backup files, cart links (#/import?cart=…) and the optional sync with Google. Loaded on first
+// "Your data" (the first tab of the settings window), backup files, cart links (#/import?cart=…) and the optional sync with Google. Loaded on first
 // use, so the main script stays small. Backups and cart links never touch a server: a backup is a file the user keeps,
 // and a cart link carries the cart in the URL fragment, which browsers never send anywhere.
 import { STORAGE_KEY, MAX_ITEMS, MAX_PRODUCTS, MAX_LISTS, MAX_BACKUP_BYTES, makeBackup, readBackup, mergeStates, encodeCart, decodeCart } from './core.js';
@@ -15,7 +15,7 @@ export function mergeMessage({ added, skipped }) {
 
 /** `app` is the main script's state and helpers. `app.state` is live; assigning it re-points the app at new state. */
 export function createDataTools(app) {
-  const { main, dialog, esc } = app;
+  const { dialog, esc } = app;
   const win = app.win || globalThis; // tests pass a jsdom window
   const { document, location, navigator } = win;
   const $ = selector => document.querySelector(selector);
@@ -33,12 +33,12 @@ export function createDataTools(app) {
 
   function renderSettings() {
     const { state } = app;
-    const counts = [['Saved products', state.products.length], ['Lists', state.lists.length], ['Cart items', state.cart.length]];
-    main.innerHTML = `<div class="page-head"><div><div class="eyebrow muted">Yours to keep</div><h1>Your data.</h1><p>${panel.isActive() ? 'Bare keeps your products, lists and cart in this browser and syncs them, end-to-end encrypted, to every device where you sign in.' : 'Bare keeps your products, lists and cart in this browser only.'} A backup file keeps them safe if browser data is cleared, and moves them to another browser.</p></div></div>
-      <dl class="diag">${counts.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('')}</dl>
-      <div class="data-tools"><button class="button" data-action="data:backup-download">Download backup</button><label class="button secondary file-button">Restore from backup<input type="file" id="restore-file" class="sr-only" accept="application/json,.json"></label></div>
-      <p class="muted data-note">The backup is a small file you keep. It holds your products, notes, lists and cart, and nothing else. To move only your cart, use <a class="text-button" href="#/cart">Send to another device</a> on the cart page.</p>
-      <section id="sync-section" class="sync-section" aria-label="Sync with Google"></section>`;
+    const counts = [['Products', state.products.length], ['Lists', state.lists.length], ['Cart items', state.cart.reduce((n, item) => n + item.quantity, 0)]];
+    app.put($('#window-body'), `<dl class="counts">${counts.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('')}</dl>
+      <section id="sync-section" class="boxy" aria-label="Sync with Google"></section>
+      <section><h3>Backup</h3><p class="muted">${panel.isActive() ? 'Bare keeps your items in this browser and syncs them, end-to-end encrypted, to every device where you sign in.' : 'Bare keeps your items in this browser only.'} A backup is a small file with your products, notes, lists and cart. It keeps them safe if browser data is cleared, and moves them to another browser.</p></section>
+      <div class="data-tools"><button class="button secondary" data-action="data:backup-download">Download backup</button><label class="button secondary file-button">Restore from backup<input type="file" id="restore-file" class="sr-only" accept="application/json,.json"></label></div>
+      ${state.products.length ? '<button class="text-button danger delete-all" data-action="data:delete-all">Delete all items</button>' : ''}`);
     panel.render(app.route().params.get('sync'));
   }
 
@@ -69,7 +69,8 @@ export function createDataTools(app) {
     if (!commit(result ? result.state : pendingRestore)) { $('#restore-error').textContent = NO_STORAGE; return; }
     pendingRestore = null;
     dialog.close();
-    app.render({ focus: true }); // the file input that had focus is replaced
+    app.render();
+    $('#window-body')?.focus({ preventScroll: true }); // the button that opened the question was drawn again
     app.toast(result ? mergeMessage(result) : 'Backup restored.');
   }
 
@@ -94,21 +95,16 @@ export function createDataTools(app) {
     if (url && navigator.share) navigator.share({ title: 'My Bare cart', url }).catch(() => { /* dismissed or unsupported */ });
   }
 
+  /** A cart link asks in a dialog over the app. Repainting behind an open question leaves it alone. */
   function renderImport() {
+    const link = location.hash;
+    if (dialog.open && dialog.querySelector('#incoming')?.dataset.link === link) return;
     pendingImport = decodeCart(app.route().params.get('cart'));
-    if (!pendingImport) {
-      main.innerHTML = `<div class="page-head"><h1>This link didn’t work.</h1></div>${app.empty('The cart link is incomplete or damaged.', 'Ask for the link again, and make sure it was copied in full.', '<a class="button" href="#/">Back to browsing</a>', 'bag')}`;
-      return;
-    }
+    if (!pendingImport) return app.openDialog('This link didn’t work.', `<p id="incoming" data-link="${esc(link)}">The cart link is incomplete or damaged. Ask for the link again, and make sure it was copied in full.</p><div class="form-actions"><button class="button" data-action="close-dialog">Back to browsing</button></div>`);
     const units = pendingImport.reduce((n, i) => n + i.quantity, 0);
-    main.innerHTML = `<div class="page-head"><div><div class="eyebrow muted">From another device</div><h1>Add these to your cart?</h1><p>${plural(units, 'item')}. Nothing changes until you choose Add to my cart.</p></div></div>
-      <section aria-label="Products in this link">${pendingImport.map(({ product: p, quantity }) => `
-      <article class="cart-item">
-        <div class="${app.artClass(p.image)}">${app.thumb(p.image)}</div>
-        <div><p class="product-brand">ASIN ${p.id}</p><h3>${esc(p.title)}</h3><p class="muted import-quantity">Quantity ${quantity}</p></div>
-        ${app.priceHtml(p, 'Price when sent')}
-      </article>`).join('')}</section>
-      <div class="form-actions import-actions"><a class="button secondary" href="#/">Cancel</a><button class="button accent" data-action="data:confirm-import">Add to my cart</button></div>`;
+    app.openDialog('Add these to your cart?', `<ul class="incoming" id="incoming" data-link="${esc(link)}" aria-label="Products in this link">${pendingImport.map(({ product: p, quantity }) => `<li><span class="${app.artClass(p.image)}">${app.thumb(p.image, 'card', true)}</span><div><p class="name">${esc(p.title)}</p>${quantity > 1 ? `<p class="muted">Quantity ${quantity}</p>` : ''}</div><b class="price">${app.priceText(p)}</b></li>`).join('')}</ul>
+      <p class="muted">${plural(units, 'item')} from another device. Nothing changes until you choose Add to my cart.</p><div class="form-actions"><button class="button secondary" data-action="close-dialog">Cancel</button><button class="button accent" data-action="data:confirm-import">Add to my cart</button></div>`);
+    dialog.querySelector('[data-action="data:confirm-import"]').focus();
   }
 
   function confirmImport() {
@@ -116,13 +112,27 @@ export function createDataTools(app) {
     const result = mergeStates(app.state, { products: pendingImport.map(i => i.product), cart: pendingImport.map(i => ({ id: i.product.id, quantity: i.quantity })) });
     if (!commit(result.state)) return app.toast(NO_STORAGE);
     pendingImport = null;
-    location.replace('#/cart'); // also keeps the link out of history
+    app.replaceHash('#/cart'); // also keeps the link out of history
     const { added, raised, skipped } = result;
     const done = [added.cart && `Added ${plural(added.cart, 'product')} to your cart.`, raised && `Raised the quantity of ${plural(raised, 'product')}.`].filter(Boolean).join(' ');
     app.toast(`${done || 'Your cart already had these.'}${skipped.cart ? ` ${skipped.cart} didn’t fit (up to ${MAX_ITEMS} products in the cart, ${MAX_PRODUCTS} saved).` : ''}`);
   }
 
+  function deleteAllDialog() {
+    app.openDialog('Delete all items?', `<p>This permanently removes all ${plural(app.state.products.length, 'saved product')} and empties every list and your local cart on this device. This cannot be undone.</p><p class="muted">Your list names and theme will stay. Your Amazon cart is unaffected.</p><p class="form-error" id="delete-all-error" role="alert"></p><div class="form-actions"><button class="button secondary" data-action="close-dialog">Cancel</button><button class="button accent" data-action="data:confirm-delete-all">Delete all items</button></div>`);
+    dialog.querySelector('.form-actions [data-action="close-dialog"]').focus();
+  }
+
+  function deleteAll() {
+    const { state } = app;
+    if (!commit({ ...state, products: [], cart: [], lists: state.lists.map(l => ({ ...l, items: [] })) })) { $('#delete-all-error').textContent = 'Could not save the deletion. Your items are still here. Allow device storage and try again.'; return; }
+    app.startOver();
+    app.toast('All items deleted.');
+  }
+
   const actions = {
+    'data:delete-all': deleteAllDialog,
+    'data:confirm-delete-all': deleteAll,
     'data:backup-download': downloadBackup,
     'data:restore-merge': () => restoreBackup('merge'),
     'data:restore-replace': () => restoreBackup('replace'),
@@ -134,7 +144,7 @@ export function createDataTools(app) {
   };
   return {
     render(path) {
-      document.title = `${path === '/import' ? 'Add to cart' : 'Your data'} — Bare`;
+      if (path === '/import') document.title = 'Add to cart — Bare';
       (path === '/import' ? renderImport : renderSettings)();
     },
     act: action => actions[action]?.(),

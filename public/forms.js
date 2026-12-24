@@ -1,17 +1,20 @@
-// The product form ("Add product", "Edit details") and the list name form ("New list", "Rename"). Loaded on first use,
+// The product form ("Add product", "Edit details") and the list name form ("New list", "Rename"), and
+// the questions before a product or list is removed. Loaded on first use,
 // so they stay out of app.js's size budget.
-import { MAX_PRODUCTS, parseAsin, snapshot } from './core.js';
+import { MAX_PRODUCTS, emptyState, parseAsin, snapshot } from './core.js';
 
 /** `app` is the main script's state and helpers. `app.state` is live. */
 export function createForms(app) {
-  const { esc, icon } = app;
+  const { esc } = app;
+  const actions = submit => `<p class="form-error" role="alert" id="form-error"></p><div class="form-actions"><button class="button secondary" type="button" data-action="close-dialog">Cancel</button><button class="button" type="submit">${submit}</button></div>`;
 
   function product(product) {
-    app.openDialog(product ? 'Edit your product' : 'A good find? Keep it.', `<p>Paste an Amazon US product link or ASIN. Add a name to make it easy to find later. Details stay on this device.</p><form id="import-form" data-edit="${product?.id || ''}"><label>Amazon link or ASIN<input name="link" required maxlength="2000" placeholder="https://www.amazon.com/dp/…" value="${product?.id || ''}" ${product ? 'readonly' : ''}><small>Short links like a.co need to be opened first.</small></label><label>Product name <span class="muted">(optional)</span><input name="title" maxlength="180" placeholder="e.g. The headphones I’ve been looking for" value="${esc(product?.title || '')}"></label><label>Reference price in USD <span class="muted">(optional)</span><input name="price" type="number" inputmode="decimal" min="0" max="1000000" step="0.01" placeholder="0.00" value="${product?.price ?? ''}"></label><label>A note for later <span class="muted">(optional)</span><textarea name="note" maxlength="500" placeholder="Color, size, or why you liked it…">${esc(product?.note || '')}</textarea></label><p class="form-error" role="alert" id="form-error"></p><div class="form-actions"><button class="button secondary" type="button" data-action="close-dialog">Cancel</button><button class="button" type="submit">${product ? 'Save changes' : 'Add product'} ${icon('arrow')}</button></div></form>`);
+    const optional = product ? '' : ' <span class="muted">(optional)</span>';
+    app.openDialog(product ? 'Edit your product' : 'Add a product', `<form id="import-form" data-edit="${product?.id || ''}">${product ? `<input name="link" type="hidden" value="${product.id}">` : '<p>Paste an Amazon US product link or ASIN. Add a name to make it easy to find later.</p><label>Amazon link or ASIN<input name="link" required maxlength="2000" placeholder="https://www.amazon.com/dp/…"><small>Short links like a.co need to be opened first.</small></label>'}<label><span>Product name${optional}</span><input name="title" maxlength="180" placeholder="The headphones I’ve been looking for" value="${esc(product?.title || '')}"></label><label><span>Reference price in USD${optional}</span><input name="price" type="number" inputmode="decimal" min="0" max="1000000" step="0.01" placeholder="0.00" value="${product?.price ?? ''}"></label><label><span>A note for later${optional}</span><textarea name="note" maxlength="500" placeholder="Color, size, or why you liked it…">${esc(product?.note || '')}</textarea></label>${actions(product ? 'Save changes' : 'Add product')}</form>`);
   }
 
   function list(list, productId = '') {
-    app.openDialog(list ? 'Rename your list' : 'Make a little space.', `<form id="list-form" data-id="${list?.id || ''}" data-product="${productId}"><label>List name<input name="name" required maxlength="60" placeholder="e.g. A better desk" value="${esc(list?.name || '')}"></label><p class="form-error" role="alert" id="form-error"></p><div class="form-actions"><button class="button secondary" type="button" data-action="close-dialog">Cancel</button><button class="button" type="submit">${list ? 'Save name' : 'Create list'}</button></div></form>`);
+    app.openDialog(list ? 'Rename your list' : 'New list', `<form id="list-form" data-id="${list?.id || ''}" data-product="${productId}"><label>List name<input name="name" required maxlength="60" placeholder="A better desk" value="${esc(list?.name || '')}"></label>${actions(list ? 'Save name' : 'Create list')}</form>`);
   }
 
   function saveList(form) {
@@ -29,6 +32,27 @@ export function createForms(app) {
     if (!form.dataset.id) state.lists.push(list);
     app.persist(); app.dialog.close(); app.render();
     if (!app.storageProblem) app.toast(form.dataset.product ? `Saved to ${name}.` : 'List saved.');
+  }
+
+  /** Asks before a product or a list is removed. */
+  function removal(kind, id) {
+    app.openDialog(`Remove this ${kind}?`, `<p>${kind === 'list' ? 'The products will stay in your saved products and cart.' : 'It will also be removed from your lists and local cart.'}</p><div class="form-actions"><button class="button secondary" data-action="close-dialog">Cancel</button><button class="button accent" data-action="confirm-delete-${kind}" data-id="${id}">Remove</button></div>`);
+  }
+  function removeProduct(id) {
+    const { state } = app;
+    state.products = state.products.filter(p => p.id !== id);
+    state.cart = state.cart.filter(c => c.id !== id);
+    state.lists.forEach(l => l.items = l.items.filter(item => item !== id));
+    app.persist(); app.dialog.close();
+    app.removed();
+    app.toast('Product removed.');
+  }
+  function removeList(id) {
+    const { state } = app;
+    state.lists = state.lists.filter(l => l.id !== id);
+    if (!state.lists.length) state.lists = emptyState().lists;
+    app.persist(); app.dialog.close();
+    if (app.location.hash === '#/') app.render(); else app.location.hash = '#/';
   }
 
   function submit(form) {
@@ -52,5 +76,5 @@ export function createForms(app) {
     } catch (error) { form.querySelector('#form-error').textContent = error.message; }
   }
 
-  return { product, list, submit };
+  return { product, list, removal, removeProduct, removeList, submit };
 }

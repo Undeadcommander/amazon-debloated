@@ -66,7 +66,7 @@ export function createVariants({ main, esc, product }) {
         return `<a class="variant-tile${photos ? ' photo' : ''}${exact ? '' : ' other'}" href="#/product/${target.option.asin}" data-dim="${i}" data-value="${esc(c.value)}"${preview ? ` data-preview="${preview}"` : ''}${selected ? ' aria-current="true"' : ''} aria-label="${esc(`${dim}: ${c.value}${exact ? '' : ' (changes other options)'}`)}" title="${esc(c.value)}"${!open && n >= limit && !selected ? ' hidden' : ''}>${inner}</a>`;
       }).join('');
       const more = open ? '' : `<button class="text-button variant-more" data-action="variant-more" data-dim="${i}">Show all ${choices.length}</button>`;
-      return `<div class="variant" role="group" aria-labelledby="variant-${i}"><p class="variant-label" id="variant-${i}">${esc(dim)}<span class="variant-sep">${now[i] ? ': ' : ''}</span><strong data-shown="${esc(now[i] ?? '')}">${esc(now[i] ?? '')}</strong></p><div class="variant-tiles">${tiles}</div>${more}</div>`;
+      return `<div class="variant" role="group" aria-labelledby="variant-${i}"><p class="variant-label" id="variant-${i}">${esc(dim)} <strong data-shown="${esc(now[i] ?? '')}">${esc(now[i] ?? '')}</strong></p><div class="variant-tiles">${tiles}</div>${more}</div>`;
     }).join('')}</div>`;
   }
 
@@ -96,18 +96,20 @@ export function createVariants({ main, esc, product }) {
   // Choosing a tile opens that variant where you are: the app doesn't scroll to the top, and focus returns to the
   // same tile (dimension and value) once the new page has its tiles, unless focus has gone somewhere else meanwhile.
   // Focus the page moves itself (after "Show all" or a repaint) doesn't preview; tabbing or hovering does.
-  let chosen = null, refocusTo = null, quiet = false, focused = null;
+  let chosen = null, landed = false, refocusTo = null, quiet = false, focused = null;
   function quietly(tile) {
     if (!tile) return;
     quiet = true;
     try { tile.focus({ preventScroll: true }); } finally { quiet = false; }
   }
   function arrived(hash) {
-    const here = chosen === hash;
+    const here = landed = chosen === hash;
     chosen = null;
     if (!here) refocusTo = null;
     return here;
   }
+  /** Whether the last move came from a tile, which keeps the focus. Answers once. */
+  function placed() { const was = landed; landed = false; return was; }
   /** After a repaint: `before` is what had focus before it; a tile that had it (or was just chosen) gets it back. */
   function refocus(before) {
     if (tileOf(before) && !before.isConnected) refocusTo = { dim: before.dataset.dim, value: before.dataset.value };
@@ -137,5 +139,5 @@ export function createVariants({ main, esc, product }) {
     if (tileOf(event.target) && !tileOf(event.relatedTarget)) preview(null);
   });
 
-  return { html, more, arrived, refocus };
+  return { html, more, arrived, placed, refocus };
 }

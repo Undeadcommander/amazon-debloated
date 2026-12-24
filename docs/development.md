@@ -1,7 +1,7 @@
 # Developing Bare
 
 Bare is a tiny static web app (plain HTML, CSS, and JavaScript; no framework, analytics,
-third-party fonts, or runtime dependencies) plus an optional browser extension, **Bare Bridge**.
+or runtime dependencies; its one font, Schibsted Grotesk, is self-hosted) plus an optional browser extension, **Bare Bridge**.
 
 ## How it works
 
@@ -24,7 +24,7 @@ Bare web app (static)  ──postMessage──▶  bridge.js (content script, Ba
 
 The message contract between the app and the extension is documented in [bridge-protocol.md](bridge-protocol.md).
 
-Bare keeps the pages it has fetched in IndexedDB (up to 300 entries): under 10 minutes old is used as is, up to 7 days old is shown immediately and refreshed in the background, and older is dropped. It preloads product pages one at a time: on hover, press, touch or focus first, then every search result in the background, those on screen first (never on Save-Data, not in the background on 3G or slower, and paused while Amazon asks for a check). `#/diagnostics` shows the bridge status, the last 20 requests (no queries or product numbers), and a **Clear cached Amazon data** button.
+Bare keeps the pages it has fetched in IndexedDB (up to 300 entries): under 10 minutes old is used as is, up to 7 days old is shown immediately and refreshed in the background, and older is dropped. It preloads product pages one at a time: on hover, press, touch or focus first, then every search result in the background, those on screen first (never on Save-Data, not in the background on 3G or slower, and paused while Amazon asks for a check or the settings window is open). `#/diagnostics` shows the bridge status, the last 20 requests (no queries or product numbers), and a **Clear cached Amazon data** button.
 
 ## Sync
 
@@ -33,6 +33,10 @@ Sync is off by default and end-to-end encrypted. Bare asks Google for the `openi
 Saved products, notes, lists and cart are encrypted on the device (AES-256-GCM, one envelope bound to the account, key and revision) with a random data key. The server stores that key only wrapped by the **sync passphrase** (PBKDF2-SHA-256, 600k iterations) and by a **recovery key** shown once at setup, so Google sign-in alone never reveals anything. The passphrase is required: sign-in goes straight to choosing or entering it, closing that step signs out, and an account that never got a passphrase is deleted (`DELETE /api/account?unused=1`). The design is ported from Dosely's `syncCrypto` (`public/crypto.js`); the passphrase rules and generator are in `public/passphrase.js`.
 
 The server code lives in `server/api.js`, run by `functions/` (Cloudflare Pages Functions), with the schema in `migrations/`. Requests are rate-limited per network (20 sign-ins and 120 API calls a minute, keyed by an HMAC of the IP address): Pages Functions can't hold a rate-limiting binding, so the `bare-rate-limit` Worker in `workers/rate-limit/` holds it, with no public URL, and the Pages project reaches it through the `RATE_LIMITER` service binding in `wrangler.toml` (preview and production only; local dev and tests run unlimited, and a failing limiter lets requests through). Deploy it with `npx wrangler@4 deploy` from that folder before a Pages deployment that binds it.
+
+## Layout
+
+Bare is three panels: products on the left (**Results** or **Saved**), the chosen product in the middle, and the cart on the right. The address decides what each shows: `#/search?q=…`, `#/` and `#/lists/<id>` fill the left panel, `#/product/<ASIN>` the middle, and the others keep what they had, so nothing reloads while you move around. On a list just opened, the middle shows its first product without adding a step to Back. At 860px and below, each panel is a screen of its own (`body[data-screen]`), and `#/cart` is the cart's. `#/settings`, `#/how`, `#/privacy` and `#/diagnostics` open the settings window over the panels; its tabs share one step in the history, so Back closes it. On wide screens the left panel and the cart fold to a rail, and the product can fill the window (`public/panels.js`); a new search opens the left panel again, and leaving the product ends the full screen. Folding is classes on `<body>` (`fold-left`, `fold-cart`, `fold-about`, `fold-specs`), remembered in `bare-panels-v1`; full screen (`full`) is not remembered. The product lays itself out by its panel's width (container queries), not the window's. `privacy.html` stays a page of its own, and the Privacy tab reads its text from there.
 
 ## Run locally
 
@@ -81,14 +85,20 @@ A push to `main` does not do these:
 
 | Path | Purpose |
 | --- | --- |
-| `public/index.html` | App shell, meta CSP, accessible navigation |
-| `public/app.js` | Hash routes, live search, product pages, lists, cart |
+| `public/index.html` | The three panels, the menu, icons, meta CSP |
+| `public/app.js` | Hash routes, live search, products, saved lists, cart, popovers |
+| `public/panels.js` | Folding panels and product sections, and the product's full screen (a small classic script, so folded panels are folded from the first frame) |
+| `public/motion.js` | The few animations that need script (rolling numbers, cart lines opening and folding); the rest is CSS |
+| `public/settings.js` | The settings window: Your data (`data.js`, `sync-ui.js`), How it works (`guide.js`), Privacy (read from `privacy.html`), Diagnostics (`diagnostics.js`) |
+| `public/forms.js` | Add or edit a product, name a list (loaded on first use) |
 | `public/search.js` | Search filters and next-page preload (loaded when a search starts) |
 | `public/preload.js` | Product preloading: intent (hover, touch, focus) first, then every search result in the background (loaded with the bridge) |
 | `public/zoom.js` | Product image zoom: hover magnifier and full-screen viewer (loaded with a product's photos) |
+| `public/variants.js` | Option tiles on a product with hover previews (loaded with a product's options) |
 | `public/bridge.js` | Page-side client for the Bare Bridge protocol |
 | `public/core.js` | Validation, state normalization, and cart logic |
 | `public/styles.css`, `public/theme.js` | Responsive UI and System/Light/Dark/Sand/Ocean themes |
+| `public/fonts/` | Schibsted Grotesk (variable, Latin) and its license (SIL OFL 1.1) |
 | `public/_headers` | Edge security headers (Cloudflare Pages) |
 | `extension/` | Bare Bridge (MV3: Chrome, Edge, Brave, Firefox) |
 | `scripts/package-extension.mjs` | Reproducible extension ZIP and dev build |

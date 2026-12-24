@@ -137,7 +137,7 @@ export function createZoom({ main, dialog, openDialog, product, win = window }) 
   main.addEventListener('pointerout', event => {
     if (active && !active.frame.contains(event.relatedTarget)) hide();
   });
-  win.addEventListener('scroll', hide, { passive: true });
+  win.addEventListener('scroll', hide, { passive: true, capture: true }); // the product's panel scrolls, not the page
   win.addEventListener('hashchange', hide);
 
   // ---- Full-screen viewer ----------------------------------------------------------------------
@@ -146,7 +146,7 @@ export function createZoom({ main, dialog, openDialog, product, win = window }) 
   function render() {
     const { images, index, title } = view;
     const count = images.length;
-    dialog.querySelector('#dialog-title').textContent = count > 1 ? `Image ${index + 1} of ${count}` : 'Image';
+    dialog.querySelector('#dialog-title').textContent = count > 1 ? `Photo ${index + 1} of ${count}` : 'Photo';
     const img = dialog.querySelector('.viewer-img');
     const full = imageUrl(images[index], 'zoom');
     img.alt = title;
@@ -209,8 +209,8 @@ export function createZoom({ main, dialog, openDialog, product, win = window }) 
 
   function open(images, index, title) {
     if (!images.length) return;
-    openDialog('Image', `<div class="viewer-stage" tabindex="0" role="img"><img class="viewer-img" alt="" draggable="false" referrerpolicy="no-referrer" decoding="async"></div>
-      ${images.length > 1 ? `<div class="viewer-bar"><button class="icon-button" data-viewer="prev" aria-label="Previous image">${ARROW}</button><div class="viewer-thumbs" role="group" aria-label="Product images">${images.map((image, i) => `<button class="thumb-btn viewer-thumb" data-viewer="go" data-index="${i}" aria-label="Image ${i + 1} of ${images.length}"><img class="thumb" src="${imageUrl(image, 'thumb')}" width="64" height="64" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer"></button>`).join('')}</div><button class="icon-button" data-viewer="next" aria-label="Next image">${ARROW}</button></div>` : ''}`);
+    openDialog('Photo', `<div class="viewer-stage" tabindex="0" role="img"><img class="viewer-img" alt="" draggable="false" referrerpolicy="no-referrer" decoding="async"></div>
+      ${images.length > 1 ? `<div class="viewer-bar"><button class="sq" data-viewer="prev" aria-label="Previous photo">${ARROW}</button><div class="viewer-thumbs" role="group" aria-label="Photos">${images.map((image, i) => `<button class="thumb-btn viewer-thumb" data-viewer="go" data-index="${i}" aria-label="Photo ${i + 1} of ${images.length}"><img class="thumb" src="${imageUrl(image, 'thumb')}" width="64" height="64" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer"></button>`).join('')}</div><button class="sq" data-viewer="next" aria-label="Next photo">${ARROW}</button></div>` : ''}`);
     dialog.classList.add('viewer');
     stage().setAttribute('aria-label', `${title}. Click or press + to zoom in, − to zoom out.`);
     view = { images, index: clamp(index, 0, images.length - 1), title, scale: 1, x: 0, y: 0, pointers: new Map() };
@@ -220,11 +220,13 @@ export function createZoom({ main, dialog, openDialog, product, win = window }) 
     stage().focus();
   }
 
-  const leave = () => { view = null; dialog.classList.remove('viewer'); };
+  // The layout stays while the closed viewer fades out, and goes at once when the dialog shows something else.
+  const plain = () => { if (!view) dialog.classList.remove('viewer'); };
+  const leave = () => { view = null; win.setTimeout(plain, 250); };
   dialog.addEventListener('close', leave);
   // Another part of Bare may put its own content in the shared dialog while the viewer is open (sync's sign-in
   // can): the viewer then steps aside at once, so its layout and keys never apply to that dialog.
-  new win.MutationObserver(() => { if (view && !dialog.querySelector('.viewer-stage')) leave(); }).observe(dialog, { childList: true });
+  new win.MutationObserver(() => { if (!dialog.querySelector('.viewer-stage')) { view = null; plain(); } }).observe(dialog, { childList: true });
   // The photo on the product page is a button that opens the viewer on the photo it shows.
   main.addEventListener('click', event => {
     const p = product();

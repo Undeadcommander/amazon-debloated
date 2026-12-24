@@ -5,7 +5,8 @@ import { JSDOM } from 'jsdom';
 import * as core from '../public/core.js';
 import { createBridge } from '../public/bridge.js';
 import * as cacheModule from '../public/cache.js';
-import * as diagnosticsModule from '../public/diagnostics.js';
+import * as motionModule from '../public/motion.js';
+import * as settingsModule from '../public/settings.js';
 import * as dataModule from '../public/data.js';
 import * as guideModule from '../public/guide.js';
 import * as formsModule from '../public/forms.js';
@@ -54,7 +55,8 @@ async function boot(savedState, { bridge, idb, now, fetch, before, userAgent, in
   if (now) w.Date.now = now;
   w.__core = now ? { ...core, createCache: (max, ttl) => core.createCache(max, ttl, now) } : core;
   w.__cache = { ...cacheModule, createStore: options => cacheModule.createStore({ ...options, ...(idb && { idb }), ...(now && { now }) }) };
-  w.__diagnostics = diagnosticsModule;
+  w.__motion = motionModule;
+  w.__settings = { createSettings: app => settingsModule.createSettings({ ...app, win: w }) };
   w.__guide = guideModule;
   w.__forms = formsModule;
   w.__search = { createSearchExtras: (app, shown) => searchModule.createSearchExtras({ ...app, win: w }, shown) };
@@ -68,7 +70,8 @@ async function boot(savedState, { bridge, idb, now, fetch, before, userAgent, in
     .replace(/^import \{([^}]+)\} from '.\/core.js';/m, 'const {$1} = window.__core;')
     .replace(/^import \{([^}]+)\} from '.\/bridge.js';/m, 'const {$1} = window.__bridge;')
     .replace(/^import \{([^}]+)\} from '.\/cache.js';/m, 'const {$1} = window.__cache;')
-    .replace("import('./diagnostics.js')", 'Promise.resolve(window.__diagnostics)')
+    .replace(/^import \{([^}]+)\} from '.\/motion.js';/m, 'const {$1} = window.__motion;')
+    .replace("import('./settings.js')", 'Promise.resolve(window.__settings)')
     .replace("import('./data.js')", 'Promise.resolve(window.__data)')
     .replace("import('./guide.js')", 'Promise.resolve(window.__guide)')
     .replace("import('./forms.js')", 'Promise.resolve(window.__forms)')
@@ -77,6 +80,7 @@ async function boot(savedState, { bridge, idb, now, fetch, before, userAgent, in
     .replace("import('./variants.js')", 'Promise.resolve(window.__variants)')
     .replace("import('./preload.js')", 'Promise.resolve(window.__preload)');
   w.eval(await readFile(new URL('../public/account.js', import.meta.url), 'utf8')); // a classic script right after the header
+  w.eval(await readFile(new URL('../public/panels.js', import.meta.url), 'utf8')); // so is this one
   w.eval(source);
   const q = selector => w.document.querySelector(selector);
   const qa = selector => [...w.document.querySelectorAll(selector)];
@@ -90,7 +94,9 @@ async function boot(savedState, { bridge, idb, now, fetch, before, userAgent, in
   const stored = () => JSON.parse(w.localStorage.getItem(core.STORAGE_KEY));
   const cards = () => qa('.product:not(.skeleton)');
   const openForm = async (selector, form = '#import-form') => { click(selector); await until(() => q('#dialog').open && q(form), form); }; // forms.js loads on first use
-  return { dom, w, q, qa, click, fill, submit, key, navigate, until, settle, stored, requests, cards, openForm };
+  const sortBy = async value => { click('#sort'); click(`#pop [data-sort="${value}"]`); }; // the Sort list under its button
+  const openFilters = async () => { await until(() => q('[data-action="filters"]:not(:disabled)'), 'Filters button'); click('[data-action="filters"]'); };
+  return { dom, w, q, qa, click, fill, submit, key, navigate, until, settle, stored, requests, cards, openForm, sortBy, openFilters };
 }
 
 const item = (n, extra = {}) => ({ asin: `B00000000${n}`, title: `Item ${n}`, brand: `Brand ${n}`, price: 10 + n, listPrice: null, rating: null, reviews: null, image: IMG, badge: null, sponsored: false, ...extra });
@@ -132,67 +138,93 @@ test('keyless journey: import, details, list, cart, quantities, persistence', as
   assert.equal(stored().cart[0].quantity, 2);
   assert.equal(q('.cart-item .quantity span').textContent, '2');
   assert.match(q('.summary-total').textContent, /59.98/);
-  assert.equal(q('.cart-item a[target="_blank"]').href, 'https://www.amazon.com/dp/B012345678');
+  assert.equal(q('.cart-item .cart-name').getAttribute('href'), '#/product/B012345678');
   assert.equal(q('.summary a[target="_blank"]').href, 'https://www.amazon.com/gp/cart/view.html');
   const reload = await boot(stored()); t.after(() => reload.dom.window.close());
   assert.equal(reload.q('#cart-count').textContent, '2');
   assert.equal(reload.cards().length, 1);
   await navigate(`/lists/${list.id}`);
   assert.equal(q('.product-title').textContent, 'My desk lamp');
-  click('[data-action="remove-list-item"]');
+  await navigate('/product/B012345678');
+  click('#detail [data-action="save"]');
+  const choice = `.list-choice[data-list="${list.id}"]`;
+  assert.equal(q(choice).getAttribute('aria-pressed'), 'true');
+  click(choice); // chosen again: off the list, still saved
+  assert.equal(q(choice).getAttribute('aria-pressed'), 'false');
   assert.equal(stored().lists.find(l => l.id === list.id).items.length, 0);
+  await navigate(`/lists/${list.id}`);
+  assert.equal(app.cards().length, 0);
   assert.equal(stored().cart.length, 1);
 });
 
-test('saved products render in skippable blocks, load the first row of photos at once, and survive the bridge answer', async t => {
+test('saved products load the first rows of photos at once, and survive the bridge answer', async t => {
   const products = Array.from({ length: 13 }, (_, i) => ({ id: `B0000000${String(i).padStart(2, '0')}`, title: `Saved ${i}`, price: 1, image: IMG }));
   const app = await boot({ products }); t.after(() => app.dom.window.close());
-  const blocks = app.qa('#products > .grid');
-  assert.deepEqual(blocks.map(b => b.querySelectorAll('.product').length), [12, 1]);
+  assert.equal(app.cards().length, 13);
   const loading = app.cards().map(c => c.querySelector('img').getAttribute('loading'));
-  assert.deepEqual(loading.slice(0, 5), [null, null, null, null, 'lazy']);
-  app.click('.product .card-more'); // before the bridge has answered
-  const grid = app.q('#products').firstElementChild;
-  await app.settle(); // no bridge here: the answer is "no", and the grid would look the same
-  assert.equal(app.q('#products').firstElementChild, grid, 'the grid was not rebuilt');
-  assert.equal(app.q('.product .card-more').getAttribute('aria-expanded'), 'true');
-  assert.match(app.q('.notice').textContent, /Add Bare Bridge/);
+  assert.deepEqual(loading.slice(6, 10), [null, null, 'lazy', 'lazy']);
+  app.click('[data-action="list-menu"]'); // before the bridge has answered
+  const first = app.cards()[0];
+  await app.settle(); // no bridge here: the answer is "no", and the rows would look the same
+  assert.equal(app.cards()[0], first, 'the rows were not rebuilt');
+  assert.equal(app.q('[data-action="list-menu"]').getAttribute('aria-expanded'), 'true');
+  assert.ok(app.q('#pop').classList.contains('show'));
 });
 
-test('the ⋯ card menu removes a product from Your products or from a list', async t => {
+test('a saved product can be removed from its page, and a list keeps the product when it leaves the list', async t => {
   const list = { id: 'list-1', name: 'Desk', items: ['B012345678', 'B087654321'] };
   const app = await boot({ products: [{ id: 'B012345678', title: 'Desk lamp', price: 20 }, { id: 'B087654321', title: 'Pocket notebook', price: 5 }], lists: [list], cart: [{ id: 'B012345678', quantity: 1 }] });
   t.after(() => app.dom.window.close());
-  const { q, qa, click, key, navigate, stored } = app;
-  assert.equal(qa('.remove-from-list').length, 0);
-  const more = q('.product .card-more');
-  assert.equal(more.getAttribute('aria-label'), 'More options for Desk lamp');
-  click('.product .card-more');
-  assert.equal(more.getAttribute('aria-expanded'), 'true');
-  assert.equal(app.w.document.activeElement.textContent, 'Remove from your products');
-  key('.card-menu-list .menu-item', 'Escape');
-  assert.equal(more.getAttribute('aria-expanded'), 'false');
-  assert.equal(app.w.document.activeElement, more);
-  click('.product .card-more');
-  key('.card-menu-list .menu-item', '/');
-  assert.equal(more.getAttribute('aria-expanded'), 'false');
-  assert.equal(app.w.document.activeElement, q('#search'));
-  click('.product .card-more');
-  click('h2'); // a click elsewhere closes it
-  assert.equal(more.getAttribute('aria-expanded'), 'false');
-  click('.product .card-more');
-  click('.card-menu-list [data-action="delete-product"]');
+  const { q, click, navigate, stored } = app;
+  await navigate('/product/B012345678');
+  await app.openForm('[data-action="delete-product"]', '[data-action="confirm-delete-product"]');
+  assert.equal(stored().products.length, 2);
   click('dialog [data-action="confirm-delete-product"]');
+  await wait(15);
   assert.deepEqual(stored().products.map(p => p.id), ['B087654321']);
+  assert.deepEqual(stored().lists[0].items, ['B087654321']);
   assert.equal(stored().cart.length, 0);
+  assert.equal(app.w.location.hash, '#/', 'back to the saved products');
   assert.equal(app.cards().length, 1);
   assert.equal(q('.product-title').textContent, 'Pocket notebook');
-  await navigate('/lists/list-1');
-  assert.equal(q('.card-menu-list .menu-item').textContent, 'Remove from list');
-  click('.product .card-more');
-  click('.card-menu-list [data-action="remove-list-item"]');
-  assert.deepEqual(stored().lists.find(l => l.id === 'list-1').items, []);
+  await navigate('/product/B087654321');
+  click('#detail [data-action="save"]');
+  click('.list-choice[data-list="list-1"]');
+  assert.deepEqual(stored().lists[0].items, []);
   assert.equal(stored().products.length, 1);
+});
+
+test('menus open under their button, and close on Escape, / and a click elsewhere', async t => {
+  const app = await boot({ products: [{ id: 'B012345678', title: 'Desk lamp', price: 20 }], lists: [{ id: 'list-1', name: 'Desk', items: [] }] });
+  t.after(() => app.dom.window.close());
+  const { w, q, click, key, navigate } = app;
+  const button = q('[data-action="list-menu"]'), open = () => button.getAttribute('aria-expanded') === 'true' && q('#pop').classList.contains('show');
+  assert.equal(button.getAttribute('aria-label'), 'List options');
+  assert.ok(q('#pop').hasAttribute('inert'), 'a closed menu can’t be reached');
+  button.click();
+  assert.ok(open());
+  assert.ok(!q('#pop').hasAttribute('inert'));
+  assert.equal(w.document.activeElement.textContent, 'Add a product by link', 'focus moves in');
+  key('#pop .menu-item', 'ArrowDown');
+  assert.equal(w.document.activeElement.textContent, 'New list');
+  key('#pop .menu-item', 'Tab'); // stays inside
+  assert.ok(q('#pop').contains(w.document.activeElement));
+  key('#pop .menu-item', 'Escape');
+  assert.ok(!open());
+  assert.equal(w.document.activeElement, button, 'focus returns');
+  button.click();
+  key('#pop .menu-item', '/');
+  assert.ok(!open());
+  assert.equal(w.document.activeElement, q('#search'));
+  button.click();
+  click('#left-title'); // a click elsewhere closes it
+  assert.ok(!open());
+  button.click();
+  button.click(); // and so does the button itself
+  assert.ok(!open());
+  await navigate('/lists/list-1');
+  click('[data-action="list-menu"]');
+  assert.deepEqual(app.qa('#pop .menu-item').map(b => b.textContent), ['Add a product by link', 'New list', 'Rename Desk', 'Remove Desk']);
 });
 
 test('lazy module failures and stale form opens degrade cleanly without clobbering state', async t => {
@@ -201,14 +233,18 @@ test('lazy module failures and stale form opens degrade cleanly without clobberi
   t.after(() => app.dom.window.close());
   const { w, q, click, fill, submit, navigate, until } = app;
 
-  // Diagnostics module load failure shows a toast + retry state instead of rejecting unhandled.
+  // The settings window failing to load says so and goes back to where the person was, instead of rejecting unhandled.
   const failing = Promise.reject(new Error('offline'));
   failing.catch(() => {});
-  w.__diagnostics = failing;
+  const real = w.__settings;
+  w.__settings = failing;
   await navigate('/diagnostics');
-  await until(() => q('.empty'), 'diagnostics error state');
-  assert.match(q('.empty').textContent, /Couldn’t load diagnostics/);
-  assert.match(q('#toast').textContent, /Couldn’t load this part of Bare/);
+  await until(() => /Couldn’t load this part of Bare/.test(q('#toast').textContent), 'load error');
+  await until(() => ['', '#/'].includes(w.location.hash), 'back where they were');
+  assert.equal(q('#window').open, false);
+  w.__settings = real;
+  await navigate('/diagnostics');
+  await until(() => q('#window').open && q('.facts'), 'diagnostics on the next try');
 
   // Clicking Add product and navigating away before forms.js resolves must not open a stale dialog.
   await navigate('/');
@@ -234,6 +270,7 @@ test('lazy module failures and stale form opens degrade cleanly without clobberi
   // Deleting a list in another tab while its Rename dialog is open fails gracefully on submit.
   await navigate('/lists/list-1');
   w.__forms = formsModule;
+  click('[data-action="list-menu"]');
   await app.openForm('[data-action="rename-list"]', '#list-form');
   const next = { ...core.emptyState(), products: [{ id: 'B012345678', title: 'Lamp', brand: null, price: 20, image: null, note: '' }] };
   w.dispatchEvent(new w.StorageEvent('storage', { key: core.STORAGE_KEY, newValue: JSON.stringify(next) }));
@@ -248,29 +285,30 @@ test('without the bridge, local filtering, the Amazon fallback, and import still
   const { q, click, fill, navigate, settle } = app;
   await settle();
   assert.equal(app.cards().length, 2);
-  assert.match(q('#search').placeholder, /your products/i);
   assert.equal(q('#search').getAttribute('role'), 'combobox');
-  fill('#search', 'notebook');
+  fill('#saved-q', 'notebook');
   assert.equal(app.cards().length, 1);
-  assert.equal(new URL(q('#amazon-search').href).searchParams.get('k'), 'notebook');
-  assert.equal(q('#amazon-search').rel, 'noopener noreferrer');
-  assert.equal(q('#amazon-search').target, '_blank');
-  fill('#search', 'does not exist');
+  assert.equal(app.w.location.hash, '#/?q=notebook', 'a reload keeps the filter');
+  fill('#saved-q', 'does not exist');
   assert.match(q('.empty').textContent, /Nothing saved matches/);
   assert.equal(q('.empty a[target="_blank"]').href, 'https://www.amazon.com/s?k=does+not+exist');
-  await app.openForm('.empty [data-action="import"]');
+  assert.equal(q('.empty a[target="_blank"]').rel, 'noopener noreferrer');
+  fill('#saved-q', '');
+  assert.equal(app.cards().length, 2);
+  assert.equal(app.w.location.hash, '#/');
+  await app.openForm('[data-action="import"]');
   assert.equal(q('#dialog').open, true);
   click('[data-action="close-dialog"]');
-  fill('#search', '');
-  assert.equal(app.cards().length, 2);
-  assert.match(q('.notice').textContent, /Bare Bridge/);
-  click('.notice [data-action="setup"]');
+  fill('#search', 'lamp');
+  app.submit('#search-form');
+  await wait(15);
+  assert.match(q('#rows').textContent, /Bare Bridge/);
+  click('#rows [data-action="setup"]');
   await app.until(() => q('#bridge-setup'), 'the setup dialog'); // guide.js loads on first use
   assert.match(q('#dialog').textContent, /Store listings for Chrome and Edge are coming soon/);
   click('[data-action="close-dialog"]');
-  await navigate('/search?q=lamp');
-  assert.match(q('main').textContent, /Bare Bridge/);
-  assert.equal(new URL(q('main a[target="_blank"]').href).searchParams.get('k'), 'lamp');
+  assert.equal(app.w.location.hash, '#/search?q=lamp');
+  assert.equal(new URL(q('#rows a[target="_blank"]').href).searchParams.get('k'), 'lamp');
   assert.equal(q('.skeleton'), null);
   assert.equal(app.requests.length, 0);
 });
@@ -281,7 +319,7 @@ test('sample products from older versions are dropped silently', async t => {
   assert.equal(app.cards().length, 1);
   assert.equal(app.q('#cart-count').textContent, '0');
   await app.navigate('/cart');
-  assert.match(app.q('.empty').textContent, /Nothing extra/);
+  assert.match(app.q('.cart-empty').textContent, /Add something/);
   await app.navigate('/lists/a');
   assert.equal(app.cards().length, 1);
 });
@@ -291,7 +329,7 @@ test('a cart row without a product cannot crash the cart page', async t => {
   const app = await boot(saved); t.after(() => app.dom.window.close());
   await app.navigate('/cart');
   assert.deepEqual(app.qa('.cart-item').map(row => row.querySelector('.quantity span').textContent), ['2']);
-  assert.match(app.q('.page-head p').textContent, /2 items/);
+  assert.equal(app.q('#cart-items').textContent, '2 items');
 });
 
 test('a saved cart shows each product link beside its quantity', async t => {
@@ -299,9 +337,9 @@ test('a saved cart shows each product link beside its quantity', async t => {
   const app = await boot(saved); t.after(() => app.dom.window.close());
   await app.navigate('/cart');
   const rows = app.qa('.cart-item');
-  assert.deepEqual(rows.map(row => [row.querySelector('a[target="_blank"]').href, row.querySelector('.quantity span').textContent]), [
-    ['https://www.amazon.com/dp/B087654321', '3'],
-    ['https://www.amazon.com/dp/B012345678', '2'],
+  assert.deepEqual(rows.map(row => [row.querySelector('.cart-name').getAttribute('href'), row.querySelector('.quantity span').textContent]), [
+    ['#/product/B087654321', '3'],
+    ['#/product/B012345678', '2'],
   ]);
   assert.equal(rows[0].querySelector('img').src, `https://m.media-amazon.com/images/I/${IMG}._AC_UL320_.jpg`);
   assert.ok(rows[1].querySelector('svg.thumb'), 'products without an image get the package icon');
@@ -359,7 +397,7 @@ test('a browser without the bridge shows setup and keeps the manual option avail
   assert.ok(amo, 'Firefox Add-ons link');
   assert.equal(amo.target, '_blank');
   assert.equal(amo.rel, 'noopener noreferrer');
-  assert.equal(app.q('.cart-item a[target="_blank"]').href, 'https://www.amazon.com/dp/B012345678');
+  assert.equal(app.q('.summary a[target="_blank"]').href, 'https://www.amazon.com/gp/cart/view.html');
   assert.deepEqual(app.stored(), saved);
 });
 
@@ -374,7 +412,7 @@ test('desktop Firefox gets the Firefox Add-ons install instead of the unpacked Z
   assert.equal(app.q('#dialog').open, true);
   assert.equal(app.q('#dialog a[download]'), null);
   assert.doesNotMatch(app.q('#dialog').textContent, /Load unpacked|coming soon/);
-  const install = app.q('#dialog a.button.accent');
+  const install = app.q('#dialog .form-actions a.button');
   assert.match(install.textContent, /Add to Firefox/);
   assert.equal(install.href, 'https://addons.mozilla.org/firefox/addon/bare-bridge/');
   assert.equal(install.rel, 'noopener noreferrer');
@@ -428,29 +466,38 @@ test('live search renders real cards and hides sponsored results by default', as
   const [first, second] = app.cards();
   const img = first.querySelector('img');
   assert.equal(img.src, `https://m.media-amazon.com/images/I/${IMG}._AC_UL320_.jpg`);
-  assert.equal(img.getAttribute('srcset'), `https://m.media-amazon.com/images/I/${IMG}._AC_UL320_.jpg 1x, https://m.media-amazon.com/images/I/${IMG}._AC_UL640_.jpg 2x`);
   assert.equal(img.getAttribute('loading'), null, 'the first row loads its photos at once');
   assert.equal(img.getAttribute('decoding'), 'async');
   assert.equal(img.getAttribute('referrerpolicy'), 'no-referrer');
   assert.ok(img.getAttribute('width') && img.getAttribute('height'));
   assert.equal(first.querySelector('.product-title').textContent, 'Item 1');
-  assert.equal(first.querySelector('.product-brand').textContent, 'Brand 1');
   assert.match(first.querySelector('.price').textContent, /\$19\.99/);
-  assert.equal(first.querySelector('s.list-price').textContent, '$30.00');
-  assert.equal(first.querySelector('.badge').textContent, 'Best Seller');
   assert.equal(first.querySelector('.rating').getAttribute('aria-label'), '4.5 out of 5 stars, 1234 reviews');
-  assert.ok(first.querySelector('[data-action="add-cart"]') && first.querySelector('[data-action="save"]'));
+  assert.equal(first.querySelector('[data-action="add-cart"]').getAttribute('aria-label'), 'Add Item 1 to cart');
   // DTO strings are text, never markup.
   assert.equal(second.querySelector('.product-title').textContent, html);
   assert.equal(second.querySelector('img'), null);
   assert.equal(app.q('main img[src="x"]'), null);
-  assert.equal(app.q('[data-action="toggle-sponsored"]').textContent, 'Show 1 sponsored');
-  app.click('[data-action="toggle-sponsored"]');
+  await app.openFilters();
+  const sponsored = app.q('[data-action="toggle-sponsored"]');
+  assert.equal(sponsored.textContent, 'Show sponsored results (1)');
+  assert.equal(sponsored.getAttribute('role'), 'switch');
+  assert.equal(sponsored.getAttribute('aria-checked'), 'false');
+  sponsored.click();
   assert.equal(app.cards().length, 3);
-  assert.equal(app.q('[data-action="toggle-sponsored"]').textContent, 'Hide 1 sponsored');
+  assert.equal(app.qa('.product .ad').length, 1, 'marked as sponsored');
+  assert.equal(sponsored.getAttribute('aria-checked'), 'true');
+  assert.ok(sponsored.isConnected, 'the switch itself stays put');
+  sponsored.click();
+  assert.equal(app.cards().length, 2);
   assert.equal(app.q('a[rel="next"]').getAttribute('href'), '#/search?q=lamp&page=2');
   assert.equal(app.q('a[rel="prev"]'), null);
   assert.equal(app.qa('.skeleton').length, 0);
+  // The product page has what the row leaves out.
+  await app.navigate('/product/B000000001');
+  assert.match(app.q('#detail .product-brand').textContent, /Brand 1/);
+  assert.equal(app.q('#detail .badge').textContent, 'Best Seller');
+  assert.equal(app.q('#detail s.list-price').textContent, '$30.00');
 });
 
 test('a slow search shows a skeleton grid first, and repeated visits come from the cache', async t => {
@@ -476,7 +523,11 @@ test('sort and pagination update the hash; each page preloads the next, so Next 
   t.after(() => app.dom.window.close());
   await app.navigate('/search?q=lamp');
   await app.until(() => app.cards().length, 'first page');
-  assert.deepEqual(app.qa('#sort option').map(o => o.value), ['', 'price-asc-rank', 'price-desc-rank', 'review-rank', 'date-desc-rank']);
+  assert.equal(app.q('#sort').textContent, 'Featured');
+  app.click('#sort');
+  assert.deepEqual(app.qa('#pop [data-sort]').map(o => o.dataset.sort), ['', 'price-asc-rank', 'price-desc-rank', 'review-rank', 'date-desc-rank']);
+  assert.equal(app.q('#pop [aria-current="true"]').dataset.sort, '');
+  app.key('#pop .opt', 'Escape');
   await app.until(() => app.requests.length === 2, 'page 2 preload');
   await wait(15);
   app.click('a[rel="next"]');
@@ -484,11 +535,11 @@ test('sort and pagination update the hash; each page preloads the next, so Next 
   assert.match(app.q('.product-title').textContent, /Page 2 featured/, 'the preloaded page paints without asking Amazon again');
   assert.equal(app.qa('.skeleton').length, 0);
   assert.equal(app.w.location.hash, '#/search?q=lamp&page=2');
-  app.q('#sort').value = 'price-asc-rank';
-  app.q('#sort').dispatchEvent(new app.w.Event('change', { bubbles: true }));
+  await app.sortBy('price-asc-rank');
   await app.until(() => /Page 1 price-asc-rank/.test(app.q('.product-title')?.textContent ?? ''), 'sorted page 1');
   assert.equal(app.w.location.hash, '#/search?q=lamp&sort=price-asc-rank');
-  assert.equal(app.q('#sort').value, 'price-asc-rank');
+  assert.equal(app.q('#sort').textContent, 'Price: low to high');
+  assert.equal(app.q('#pop').classList.contains('show'), false, 'choosing closes the list');
   app.click('a[rel="next"]');
   await app.until(() => /Page 2 price-asc-rank/.test(app.q('.product-title')?.textContent ?? ''), 'sorted page 2');
   assert.equal(app.w.location.hash, '#/search?q=lamp&page=2&sort=price-asc-rank');
@@ -561,40 +612,40 @@ test('Amazon\'s own filters appear beside the results and re-ask Amazon with its
   const app = await boot(null, { bridge: { search: async ({ q, page, sort, rh = '' }) => ({ ...results([item(1, { title: `Filtered by ${rh || 'nothing'}` })], { q, page, sort }), rh, filters: filterDto(rh) }) } });
   t.after(() => app.dom.window.close());
   await app.navigate('/search?q=lamp');
-  await app.until(() => app.q('#filters'), 'filters');
-  const sections = app.qa('#filters details.filter');
+  await app.openFilters();
+  const sections = app.qa('#pop details.filter');
   assert.deepEqual(sections.map(d => d.querySelector('summary').textContent), ['Popular Shopping Ideas', 'Brands', 'Customer Reviews', 'Price', 'Size']);
   assert.ok(sections.every(d => d.open), 'the first sections start open');
   // Long lists fold after 8, with the rest one click away; labels are text, never markup.
   assert.equal(sections[1].querySelectorAll(':scope > ul .filter-option').length, 8);
   assert.equal(sections[1].querySelector('.filter-more summary .more').textContent, 'See 3 more');
   assert.equal(sections[1].querySelector('.filter-more summary .less').textContent, 'See less'); // the summary stays, so focus does too
-  assert.equal(app.q('#filters .filter-more .filter-option').textContent, 'Brand <9>');
-  assert.ok(app.q('#filters .filter-option.check'), 'multi-select sections show checkboxes');
-  assert.ok(app.q('#filters .filter-list.compact'), 'short labels such as sizes form a grid');
-  assert.equal(app.q('#filters a[href*="desk"]').getAttribute('href'), '#/search?q=desk+lamp', 'a shopping idea searches its own words');
+  assert.equal(app.q('#pop .filter-more .filter-option').textContent, 'Brand <9>');
+  assert.ok(app.q('#pop .filter-option.check'), 'multi-select sections show checkboxes');
+  assert.ok(app.q('#pop .filter-list.compact'), 'short labels such as sizes form a grid');
+  assert.equal(app.q('#pop a[href*="desk"]').getAttribute('href'), '#/search?q=desk+lamp', 'a shopping idea searches its own words');
   assert.equal(app.q('.applied'), null);
-  assert.equal(app.q('#filters .filters-head a'), null, 'nothing to clear yet');
+  assert.equal(app.q('#pop .sheet-foot a'), null, 'nothing to clear yet');
 
-  app.click('#filters .filter-option[href$="rh=p_123%3A1"]');
+  app.click('#pop .filter-option[href$="rh=p_123%3A1"]');
   await app.until(() => /Filtered by p_123:1$/.test(app.q('.product-title')?.textContent ?? ''), 'filtered results');
   assert.equal(app.w.location.hash, '#/search?q=lamp&rh=p_123%3A1');
   assert.deepEqual(app.requests.find(r => r.payload.rh).payload, { q: 'lamp', page: 1, sort: '', rh: 'p_123:1' });
-  assert.equal(app.q('#filters .filter-option[aria-current="true"]').textContent, 'Anker');
+  assert.equal(app.q('#pop .filter-option[aria-current="true"]').textContent, 'Anker');
+  assert.ok(app.q('#pop').classList.contains('show'), 'the panel stays open for the next choice');
   assert.equal(app.q('.filters-toggle').textContent.trim(), 'Filters (1)');
   const chip = app.q('.applied .chip');
   assert.equal(chip.textContent, 'Anker');
   assert.equal(chip.getAttribute('aria-label'), 'Remove filter Brands: Anker');
   assert.equal(chip.getAttribute('href'), '#/search?q=lamp');
-  assert.equal(app.q('#filters .filter-clear').getAttribute('href'), '#/search?q=lamp', 'a section with a choice offers Clear');
-  assert.equal(new URL(app.q('.search-tools a[target="_blank"]').href).searchParams.get('rh'), 'p_123:1', 'Open on Amazon keeps the filters');
+  assert.equal(app.q('#pop .sheet-foot a').getAttribute('href'), '#/search?q=lamp', 'Clear');
+  assert.equal(new URL(app.q('#tools a[target="_blank"]').href).searchParams.get('rh'), 'p_123:1', 'Open on Amazon keeps the filters');
   assert.equal(app.q('a[rel="next"]'), null);
 
   // Sorting keeps the filters; a custom price range adds Amazon's p_36 refinement in cents.
-  app.q('#sort').value = 'price-asc-rank';
-  app.q('#sort').dispatchEvent(new app.w.Event('change', { bubbles: true }));
+  await app.sortBy('price-asc-rank');
   await app.until(() => app.w.location.hash === '#/search?q=lamp&sort=price-asc-rank&rh=p_123%3A1', 'sorted with filters');
-  await app.until(() => app.q('#price-form'), 'price form');
+  await app.openFilters();
   app.q('#price-form [name="min"]').value = '40';
   app.q('#price-form [name="max"]').value = '12.5';
   app.submit('#price-form');
@@ -608,14 +659,13 @@ test('Amazon\'s own filters appear beside the results and re-ask Amazon with its
   await app.until(() => app.w.location.hash === '#/search?q=lamp&sort=price-asc-rank', 'clear all');
   await app.until(() => /Filtered by nothing/.test(app.q('.product-title')?.textContent ?? ''), 'unfiltered');
 
-  // The Filters button opens and closes the panel on narrow screens.
+  // Clear all sits outside the panel, so choosing it closed the panel; the button opens and closes it.
   const toggle = app.q('.filters-toggle');
   assert.equal(toggle.getAttribute('aria-expanded'), 'false');
   toggle.click();
   assert.equal(toggle.getAttribute('aria-expanded'), 'true');
-  assert.ok(app.q('.search-layout').classList.contains('filters-open'));
   toggle.click();
-  assert.ok(!app.q('.search-layout').classList.contains('filters-open'));
+  assert.equal(toggle.getAttribute('aria-expanded'), 'false');
 });
 
 test('a filtered link with an older Bare Bridge says the results are not filtered', async t => {
@@ -623,9 +673,12 @@ test('a filtered link with an older Bare Bridge says the results are not filtere
   t.after(() => app.dom.window.close());
   await app.navigate('/search?q=lamp&rh=p_123%3A1');
   await app.until(() => app.cards().length, 'results');
-  assert.match(app.q('.status').textContent, /aren’t filtered\. Update Bare Bridge/);
-  assert.equal(app.q('.status a').getAttribute('href'), '#/search?q=lamp');
-  assert.equal(app.q('#filters'), null);
+  await app.until(() => app.q('#rows .status'), 'the note');
+  assert.match(app.q('#rows .status').textContent, /aren’t filtered\. Update Bare Bridge/);
+  assert.equal(app.q('#rows .status a').getAttribute('href'), '#/search?q=lamp');
+  await app.openFilters();
+  assert.match(app.q('#pop').textContent, /Update Bare Bridge to use Amazon’s filters/);
+  assert.equal(app.q('#pop details'), null);
 });
 
 test('when search.js finishes loading after results paint, filters appear and the next page still preloads', async t => {
@@ -635,10 +688,11 @@ test('when search.js finishes loading after results paint, filters appear and th
   t.after(() => app.dom.window.close());
   await app.navigate('/search?q=lamp');
   await app.until(() => app.cards().length, 'results painted before search.js');
-  assert.equal(app.q('#filters'), null);
+  assert.equal(app.q('[data-action="filters"]').disabled, true);
   assert.equal(app.requests.length, 1);
   release();
-  await app.until(() => app.q('#filters'), 'filters painted once search.js loads');
+  await app.openFilters(); // ready once search.js loads
+  assert.ok(app.q('#pop details.filter'));
   await app.until(() => app.requests.length === 2, 'next page preloads once search.js loads');
   assert.equal(app.requests[1].payload.page, 2);
   assert.equal(app.requests[1].payload.priority, 'low');
@@ -711,21 +765,21 @@ const photoSpy = (loads, saveData = false) => w => {
 const detailPhoto = id => `https://m.media-amazon.com/images/I/${id}._AC_SL1000_.jpg`;
 
 test('a product page loads its whole gallery in the background once the shown photo is in', async t => {
-  const loads = [];
-  const app = await boot(null, { bridge: { product: async () => productDto() }, before: photoSpy(loads) });
+  const loads = [], images = ['61GALLERY1a', '61GALLERY2b', '61GALLERY3c']; // seen by no other test: photos are remembered
+  const app = await boot(null, { bridge: { product: async () => productDto({ images }) }, before: photoSpy(loads) });
   t.after(() => app.dom.window.close());
   await app.navigate('/product/B000000001');
   await app.until(() => app.qa('.thumb-btn').length === 3, 'gallery');
-  await app.until(() => productDto().images.every(id => loads.includes(detailPhoto(id))), 'every gallery photo');
-  assert.equal(loads.filter(src => src === detailPhoto('81AAAAAA11')).length, 1, 'each photo is asked for once');
+  await app.until(() => images.every(id => loads.includes(detailPhoto(id))), 'every gallery photo');
+  assert.equal(loads.filter(src => src === detailPhoto(images[1])).length, 1, 'each photo is asked for once');
 
   const saver = [];
-  const thrifty = await boot(null, { bridge: { product: async () => productDto() }, before: photoSpy(saver, true) });
+  const thrifty = await boot(null, { bridge: { product: async () => productDto({ images }) }, before: photoSpy(saver, true) });
   t.after(() => thrifty.dom.window.close());
   await thrifty.navigate('/product/B000000001');
   await thrifty.until(() => thrifty.qa('.thumb-btn').length === 3, 'gallery');
   await wait(30);
-  assert.ok(!saver.includes(detailPhoto('81AAAAAA11')), 'no extra photos when the browser asks to save data');
+  assert.ok(!saver.includes(detailPhoto(images[1])), 'no extra photos when the browser asks to save data');
 });
 
 test('resting on, touching or focusing a product link starts its product photo', async t => {
@@ -734,7 +788,7 @@ test('resting on, touching or focusing a product link starts its product photo',
   t.after(() => app.dom.window.close());
   await app.navigate('/search?q=lamp');
   await app.until(() => app.cards().length === 2, 'cards');
-  const [first, second] = app.qa('.product a.product-art');
+  const [first, second] = app.qa('.product a.product-title');
   await app.settle();
   first.dispatchEvent(new app.w.Event('pointermove', { bubbles: true }));
   first.dispatchEvent(new app.w.Event('pointerleave'));
@@ -759,21 +813,21 @@ test('a product page renders instantly from search data, then hydrates with the 
   // Instant: title, brand, price and image come from the search card while Amazon is still loading.
   assert.equal(app.q('h1').textContent, 'Item 1');
   assert.match(app.q('.detail-info').textContent, /Brand 1/);
-  assert.match(app.q('.price').textContent, /\$11\.00/);
+  assert.match(app.q('#detail .price').textContent, /\$11\.00/);
   assert.ok(app.q('#gallery-main img'));
-  assert.ok(app.q('.status.loading'));
-  assert.equal(app.q('.bullets'), null);
-  assert.equal(app.q('.back').getAttribute('href'), '#/search?q=lamp');
+  assert.match(app.q('#sync').textContent, /Getting the latest/);
+  assert.ok(app.q('.bullets.waiting'));
+  assert.equal(app.q('.bullets li'), null);
+  assert.equal(app.q('#back').getAttribute('href'), '#/search?q=lamp');
   release();
-  await app.until(() => app.q('.bullets'), 'hydration');
+  await app.until(() => app.q('.bullets li'), 'hydration');
   assert.equal(app.q('.status'), null);
   assert.equal(app.q('h1').textContent, 'Item 1 — full title');
   assert.deepEqual(app.qa('.bullets li').map(li => li.textContent), ['Quiet motor', 'Folds flat']);
-  assert.deepEqual(app.qa('.specs tr').map(tr => tr.textContent), ['MaterialSteel', 'Weight2 lb']);
-  assert.match(app.q('.crumbs').textContent, /Home › Lamps/);
+  assert.deepEqual(app.qa('.specs > div').map(row => row.textContent), ['MaterialSteel', 'Weight2 lb', 'CategoryHome › Lamps', 'ASINB000000001']);
   assert.match(app.q('.stock').textContent, /In Stock/);
   assert.match(app.q('.seller').textContent, /Sold by Amazon/);
-  assert.match(app.q('.price').textContent, /\$12\.50/);
+  assert.match(app.q('#detail .price').textContent, /\$12\.50/);
   assert.equal(app.q('s.list-price').textContent, '$15.00');
   assert.equal(app.q('.hint'), null);
   assert.equal(app.q('.detail-info a[target="_blank"]').href, 'https://www.amazon.com/dp/B000000001');
@@ -788,15 +842,15 @@ test('a product page renders instantly from search data, then hydrates with the 
   // Zoom: the main photo opens a full-screen viewer on the photo it shows; moving through photos there moves
   // the page's gallery too, and closing the viewer leaves the shared dialog as it was.
   await app.until(() => { app.click('#gallery-main .zoom-open'); return app.q('dialog.viewer[open]'); }, 'the image viewer');
-  assert.equal(app.q('#dialog-title').textContent, 'Image 2 of 3');
+  assert.equal(app.q('#dialog-title').textContent, 'Photo 2 of 3');
   assert.equal(app.q('.viewer-img').src, 'https://m.media-amazon.com/images/I/81AAAAAA11._AC_SL1000_.jpg');
   assert.equal(app.qa('.viewer-thumb').length, 3);
   app.click('[data-viewer="next"]');
-  assert.equal(app.q('#dialog-title').textContent, 'Image 3 of 3');
+  assert.equal(app.q('#dialog-title').textContent, 'Photo 3 of 3');
   assert.equal(app.q('#gallery-main img').src, 'https://m.media-amazon.com/images/I/91BBBBBB22._AC_SL1000_.jpg');
   assert.equal(app.q('.gallery .thumb-btn[data-index="2"]').getAttribute('aria-pressed'), 'true');
   app.key('.viewer-stage', 'ArrowRight');
-  assert.equal(app.q('#dialog-title').textContent, 'Image 1 of 3');
+  assert.equal(app.q('#dialog-title').textContent, 'Photo 1 of 3');
   // Browser shortcuts (Ctrl/⌘ + for page zoom) pass through; a plain + zooms the photo.
   const shortcut = new app.w.KeyboardEvent('keydown', { key: '+', ctrlKey: true, bubbles: true, cancelable: true });
   app.q('.viewer-stage').dispatchEvent(shortcut);
@@ -807,10 +861,10 @@ test('a product page renders instantly from search data, then hydrates with the 
   app.key('.viewer-stage', '0');
   assert.equal(app.q('.viewer-stage').dataset.zoomed, 'false');
   // Another dialog taking over the shared <dialog> (sync can do this) drops the viewer's layout and keys at once.
-  app.click('[data-action="about"]');
-  await app.until(() => !app.q('.viewer-stage') && !app.q('dialog').classList.contains('viewer'), 'the viewer to step aside');
-  app.q('dialog').close();
-  assert.equal(app.q('dialog').classList.contains('viewer'), false);
+  app.click('[data-action="setup"], [data-action="import"]');
+  await app.until(() => !app.q('.viewer-stage') && !app.q('#dialog').classList.contains('viewer'), 'the viewer to step aside');
+  app.q('#dialog').close();
+  assert.equal(app.q('#dialog').classList.contains('viewer'), false);
   // Variants: a row of tiles per dimension, in Amazon's order (photo tiles when Amazon has tile photos), each linking
   // to the best-matching option. Hovering a tile previews that option's photo and name; leaving restores them.
   await app.until(() => app.q('.variant-tile'), 'variant tiles');
@@ -821,14 +875,14 @@ test('a product page renders instantly from search data, then hydrates with the 
   assert.deepEqual(tiles(0).map(t => t.getAttribute('href')), ['#/product/B000000003', '#/product/B000000001']);
   assert.equal(tiles(0)[0].querySelector('img').src, 'https://m.media-amazon.com/images/I/S1BLUETILE._AC_US160_.jpg');
   assert.equal(tiles(1)[0].querySelector('img'), null);
-  assert.equal(app.q('#variant-0').textContent, 'Color: Red');
+  assert.equal(app.q('#variant-0').textContent, 'Color Red');
   const shownPhoto = app.q('#gallery-main img').src;
   tiles(0)[0].dispatchEvent(new app.w.MouseEvent('pointerover', { bubbles: true }));
   assert.equal(app.q('#gallery-main img').src, 'https://m.media-amazon.com/images/I/A1BLUEMAIN._AC_SL1000_.jpg');
-  assert.equal(app.q('#variant-0').textContent, 'Color: Blue');
+  assert.equal(app.q('#variant-0').textContent, 'Color Blue');
   tiles(0)[0].dispatchEvent(new app.w.MouseEvent('pointerout', { bubbles: true, relatedTarget: app.q('.detail-info h1') }));
   assert.equal(app.q('#gallery-main img').src, shownPhoto);
-  assert.equal(app.q('#variant-0').textContent, 'Color: Red');
+  assert.equal(app.q('#variant-0').textContent, 'Color Red');
   // From Red/S, M keeps Red (exact); there is no Blue in M, so the M tile would only be dashed on a Blue page.
   assert.deepEqual(app.qa('.variant-tile.other').map(t => t.dataset.value), []);
   app.click('.variant-tile[data-dim="0"][data-value="Blue"]');
@@ -839,26 +893,25 @@ test('a product page renders instantly from search data, then hydrates with the 
 test('choosing a variant tile keeps the tile order, the scroll position and the focus', async t => {
   // Amazon puts the current value first, so each variant page orders its tiles differently.
   const order = { B000000001: ['Red', 'Blue'], B000000003: ['Blue', 'Red'] };
-  const dto = ({ asin }) => productDto({ asin, variants: { ...productDto().variants, choices: [order[asin].map(value => ({ value, image: null })), [{ value: 'S', image: null }, { value: 'M', image: null }]] } });
+  const dto = ({ asin }) => productDto({ asin, variants: order[asin] && { ...productDto().variants, choices: [order[asin].map(value => ({ value, image: null })), [{ value: 'S', image: null }, { value: 'M', image: null }]] } || null });
   const app = await boot(null, { bridge: { product: async payload => dto(payload) } });
   t.after(() => app.dom.window.close());
-  let scrolled = 0;
-  app.w.scrollTo = () => { scrolled++; };
   app.navigate('#/product/B000000001');
   await app.until(() => app.q('.variant-tile'), 'variant tiles');
   const values = () => app.qa('.variant-tile[data-dim="0"]').map(tile => tile.dataset.value);
   assert.deepEqual(values(), ['Red', 'Blue']);
-  scrolled = 0;
+  app.q('#detail').scrollTop = 120;
   app.q('.variant-tile[data-value="Blue"]').focus();
   app.click('.variant-tile[data-value="Blue"]');
   await app.until(() => app.q('.variant-tile[aria-current="true"][data-value="Blue"]'), 'the Blue variant page');
   assert.deepEqual(values(), ['Red', 'Blue']);
   assert.equal(app.w.document.activeElement.dataset.value, 'Blue');
-  assert.equal(scrolled, 0);
-  // Ordinary navigation still starts at the top.
-  app.navigate('#/cart');
+  assert.equal(app.q('#detail').scrollTop, 120);
+  // Any other product still starts at the top, with focus on its panel.
+  app.navigate('#/product/B0ABCDEF12');
   await wait(10);
-  assert.ok(scrolled > 0);
+  assert.equal(app.q('#detail').scrollTop, 0);
+  assert.equal(app.w.document.activeElement, app.q('#mid'));
 });
 
 test('long tile rows collapse behind "Show all", which keeps the photo; a parent ASIN marks no tile as changing others', async t => {
@@ -877,12 +930,12 @@ test('long tile rows collapse behind "Show all", which keeps the photo; a parent
   assert.equal(shown().length, 20);
   assert.equal(app.w.document.activeElement.dataset.value, 'Color 14');
   assert.equal(app.q('#gallery-main img').src, photo);
-  assert.equal(app.q('#variant-0').textContent, 'Color: Color 5');
+  assert.equal(app.q('#variant-0').textContent, 'Color Color 5');
   // A parent ASIN (not one of the options) has no current values: no tile is dashed and the label has no value.
   app.navigate('#/product/B000000009');
   await app.until(() => app.q('h1')?.textContent.includes('Item 1') && app.q('.variant-tile') && !app.q('.variant-tile[aria-current]'), 'the parent page');
   assert.equal(app.qa('.variant-tile.other').length, 0);
-  assert.equal(app.q('#variant-0').textContent, 'Color');
+  assert.equal(app.q('#variant-0').textContent.trim(), 'Color');
   assert.equal(shown().length, 20); // "Show all" stays open within the family
 });
 
@@ -911,9 +964,9 @@ test('a product page works for any valid ASIN and refreshes saved details withou
   await app.navigate('/product/B000000001');
   assert.equal(app.q('h1').textContent, 'Amazon product B000000001');
   assert.match(app.q('.user-note').textContent, /Mine/);
-  assert.match(app.q('.price').textContent, /\$99\.00/);
+  assert.match(app.q('#detail .price').textContent, /\$99\.00/);
   release();
-  await app.until(() => app.q('.bullets'), 'hydration');
+  await app.until(() => app.q('.bullets li'), 'hydration');
   assert.match(app.q('.hint').textContent, /Amazon may ask you to choose an option or seller/);
   assert.ok(app.q('[data-action="add-cart"]'));
   assert.deepEqual(app.stored().products[0], { id: 'B000000001', title: 'Item 1 — full title', brand: 'Brand 1', price: 12.5, image: IMG, note: 'Mine' });
@@ -932,7 +985,7 @@ test('a custom title on a saved product is kept when it hydrates', async t => {
   const app = await boot({ products: [{ id: 'B000000001', title: 'My name for it', price: null }] }, { bridge: { product: async () => productDto() } });
   t.after(() => app.dom.window.close());
   await app.navigate('/product/B000000001');
-  await app.until(() => app.q('.bullets'), 'hydration');
+  await app.until(() => app.q('.bullets li'), 'hydration');
   assert.equal(app.q('h1').textContent, 'Item 1 — full title', 'the page shows Amazon’s current title');
   assert.equal(app.stored().products[0].title, 'My name for it');
   assert.equal(app.stored().products[0].price, 12.5);
@@ -953,7 +1006,7 @@ test('Amazon verification and other bridge errors get calm recovery UI', async t
   app.click('[data-action="retry"]');
   await app.until(() => app.cards().length === 1, 'retry results');
   assert.equal(app.q('.status'), null);
-  for (const [code, pattern] of [['signin', /sign in/i], ['busy', /didn.t answer\. Open Amazon once \(choose Continue shopping if asked\), then try again in a minute/], ['unavailable', /Couldn.t reach Amazon/]]) {
+  for (const [code, pattern] of [['signin', /sign in/i], ['busy', /didn.t answer.*Open Amazon once \(choose Continue shopping if asked\), then try again in a minute/], ['unavailable', /Couldn.t reach Amazon/]]) {
     mode = code;
     await app.navigate(`/search?q=${code}`);
     await app.until(() => app.q('.status.error'), code);
@@ -963,14 +1016,14 @@ test('Amazon verification and other bridge errors get calm recovery UI', async t
     assert.equal(Boolean(app.q('.status.error a.button[href="https://www.amazon.com/"]')), code !== 'unavailable');
   }
   await app.navigate('/product/B000000009');
-  await app.until(() => app.q('.status.error'), 'not-found');
-  assert.match(app.q('.status.error').textContent, /no longer on Amazon/);
-  assert.equal(app.q('.status [data-action="retry"]'), null);
-  assert.equal(app.q('.status a[href="https://www.amazon.com/dp/B000000009"]').target, '_blank');
+  await app.until(() => app.q('#detail .status.error'), 'not-found');
+  assert.match(app.q('#detail .status.error').textContent, /no longer on Amazon/);
+  assert.equal(app.q('#detail .status [data-action="retry"]'), null);
+  assert.equal(app.q('#detail .status a[href="https://www.amazon.com/dp/B000000009"]').target, '_blank');
   assert.equal(app.q('h1').textContent, 'Amazon product B000000009');
 });
 
-test('adding to cart or saving from a search card persists an offline snapshot', async t => {
+test('adding to cart from a result, or saving from its page, persists an offline snapshot', async t => {
   const app = await boot(null, { bridge: { search: async () => results([item(1, { price: 19.99 }), item(2)]) } });
   t.after(() => app.dom.window.close());
   await app.navigate('/search?q=lamp');
@@ -983,18 +1036,22 @@ test('adding to cart or saving from a search card persists an offline snapshot',
   assert.equal(app.stored().cart[0].quantity, 2);
   assert.equal(app.stored().products.length, 1);
   // Opening the save dialog alone does not save anything.
-  app.cards()[1].querySelector('[data-action="save"]').click();
+  assert.equal(app.cards()[0].querySelector('.add-cart span').textContent, '2', 'the result shows how many are in the cart');
+  assert.match(app.cards()[0].querySelector('.add-cart').getAttribute('aria-label'), /2 in cart/);
+  assert.equal(app.cards()[1].querySelector('.add-cart').classList.contains('has'), false);
+  await app.navigate('/product/B000000002');
+  app.click('#detail [data-action="save"]');
   assert.equal(app.stored().products.length, 1);
   app.click('.list-choice');
   assert.deepEqual(app.stored().lists[0].items, ['B000000002']);
   assert.equal(app.stored().products.length, 2);
-  assert.ok(app.cards()[1].querySelector('.save.saved'));
+  assert.ok(app.qa('.save').every(b => b.classList.contains('saved')));
   // The snapshot works with no bridge at all.
   const offline = await boot(app.stored()); t.after(() => offline.dom.window.close());
   assert.equal(offline.cards().length, 2);
   assert.equal(offline.cards()[1].querySelector('img').src, `https://m.media-amazon.com/images/I/${IMG}._AC_UL320_.jpg`);
   await offline.navigate('/cart');
-  assert.equal(offline.q('.cart-item h3').textContent, 'Item 1');
+  assert.equal(offline.q('.cart-name').textContent, 'Item 1');
 });
 
 test('unsafe links are rejected and product/list content is rendered as text', async t => {
@@ -1015,7 +1072,7 @@ test('unsafe links are rejected and product/list content is rendered as text', a
   submit('#import-form');
   assert.equal(q('h1').textContent, 'Updated');
   assert.equal(stored().products.length, 1);
-  click('[data-action="delete-product"]');
+  await app.openForm('[data-action="delete-product"]', '[data-action="confirm-delete-product"]');
   click('[data-action="confirm-delete-product"]');
   await navigate('/');
   assert.equal(stored().products.length, 0);
@@ -1025,17 +1082,22 @@ test('list rename, duplicate name validation, delete, and cross-tab clearing', a
   const app = await boot(); t.after(() => app.dom.window.close());
   const { w, q, click, fill, submit, navigate, stored } = app;
   await navigate('/lists');
+  click('[data-action="list-menu"]');
   await app.openForm('[data-action="new-list"]', '#list-form'); fill('[name="name"]', 'Saved for later'); submit('#list-form');
   assert.match(q('#form-error').textContent, /already/);
   fill('[name="name"]', 'Weekend'); submit('#list-form');
   const list = stored().lists.find(l => l.name === 'Weekend');
   await navigate(`/lists/${list.id}`);
+  click('[data-action="list-menu"]');
   await app.openForm('[data-action="rename-list"]', '#list-form'); fill('[name="name"]', 'Next weekend'); submit('#list-form');
-  assert.equal(q('h1').textContent, 'Next weekend');
-  click('[data-action="delete-list"]'); click('[data-action="confirm-delete-list"]'); await navigate('/lists');
+  assert.equal(q('.chip[aria-current="page"]').textContent, 'Next weekend');
+  assert.equal(q('#left-title').textContent, 'Next weekend');
+  assert.equal(w.document.title, 'Next weekend — Bare');
+  click('[data-action="list-menu"]');
+  await app.openForm('[data-action="delete-list"]', '[data-action="confirm-delete-list"]'); click('[data-action="confirm-delete-list"]'); await navigate('/lists');
   assert.equal(stored().lists.length, 1);
   w.dispatchEvent(new w.StorageEvent('storage', { key: null, newValue: null }));
-  assert.equal(w.document.querySelectorAll('.list-card').length, 1);
+  assert.equal(w.document.querySelectorAll('.chips .chip').length, 2, 'All and the one list left');
 });
 
 test('delete all requires confirmation, clears every item, and stays empty after reload', async t => {
@@ -1048,15 +1110,17 @@ test('delete all requires confirmation, clears every item, and stays empty after
   const { w, q, click, fill, submit, navigate, stored } = app;
   w.localStorage.setItem('bare-theme-v1', 'ocean');
   fill('#search', 'desk lamp');
-  click('[data-action="delete-all"]');
+  await navigate('/settings');
+  await app.until(() => q('[data-action="data:delete-all"]'), 'settings');
+  click('[data-action="data:delete-all"]');
   assert.match(q('#dialog').textContent, /all 1 saved product and/);
   assert.doesNotMatch(q('#dialog').textContent, /sample/i);
   assert.equal(w.document.activeElement, q('.form-actions [data-action="close-dialog"]'));
   click('.form-actions [data-action="close-dialog"]');
   assert.deepEqual(stored(), original);
   assert.equal(q('#cart-count').textContent, '2');
-  click('[data-action="delete-all"]');
-  click('[data-action="confirm-delete-all"]');
+  click('[data-action="data:delete-all"]');
+  click('[data-action="data:confirm-delete-all"]');
   assert.deepEqual(stored().products, []);
   assert.deepEqual(stored().cart, []);
   assert.deepEqual(stored().lists, [{ id: 'desk', name: 'Desk setup', items: [] }]);
@@ -1064,13 +1128,15 @@ test('delete all requires confirmation, clears every item, and stays empty after
   assert.equal(q('#cart-count').textContent, '0');
   assert.equal(app.cards().length, 0);
   assert.equal(q('#search').value, '');
-  assert.equal(q('[data-action="delete-all"]').disabled, true);
+  assert.equal(w.location.hash, '#/', 'the settings window closes');
+  await wait(15);
+  assert.equal(q('#window').open, false);
   const reload = await boot(stored()); t.after(() => reload.dom.window.close());
   assert.equal(reload.cards().length, 0);
   await navigate('/cart');
-  assert.ok(q('.empty'));
+  assert.ok(q('.cart-empty'));
   await navigate('/lists/desk');
-  assert.equal(q('h1').textContent, 'Desk setup');
+  assert.equal(q('#left-title').textContent, 'Desk setup');
   assert.ok(q('.empty'));
   await navigate('/');
   await app.openForm('[data-action="import"]');
@@ -1084,11 +1150,13 @@ test('delete all leaves items intact when saving the deletion fails', async t =>
   const app = await boot({ products: [{ id: 'B012345678', title: 'Lamp' }], cart: [{ id: 'B012345678', quantity: 1 }] });
   t.after(() => app.dom.window.close());
   const before = app.stored();
-  app.click('[data-action="delete-all"]');
+  await app.navigate('/settings');
+  await app.until(() => app.q('[data-action="data:delete-all"]'), 'settings');
+  app.click('[data-action="data:delete-all"]');
   const prototype = Object.getPrototypeOf(app.w.localStorage);
   const originalSetItem = prototype.setItem;
   prototype.setItem = () => { throw new Error('Quota exceeded'); };
-  try { app.click('[data-action="confirm-delete-all"]'); }
+  try { app.click('[data-action="data:confirm-delete-all"]'); }
   finally { prototype.setItem = originalSetItem; }
   assert.deepEqual(app.stored(), before);
   assert.equal(app.q('#dialog').open, true);
@@ -1099,7 +1167,8 @@ test('delete all leaves items intact when saving the deletion fails', async t =>
 
 test('a deletion from another tab empties visible products and closes stale dialogs', async t => {
   const app = await boot({ products: [{ id: 'B012345678', title: 'Lamp' }] }); t.after(() => app.dom.window.close());
-  app.click('[data-action="save"]');
+  await app.navigate('/product/B012345678');
+  await app.openForm('[data-action="delete-product"]', '[data-action="confirm-delete-product"]');
   assert.equal(app.q('#dialog').open, true);
   app.w.dispatchEvent(new app.w.StorageEvent('storage', { key: core.STORAGE_KEY, newValue: JSON.stringify(core.emptyState()) }));
   assert.equal(app.q('#dialog').open, false);
@@ -1112,7 +1181,8 @@ test('storage events that change nothing are ignored', async t => {
   const app = await boot({ products: [{ id: 'B012345678', title: 'Lamp' }] }); t.after(() => app.dom.window.close());
   app.click('[data-action="add-cart"]');
   const same = app.w.localStorage.getItem(core.STORAGE_KEY);
-  app.click('[data-action="save"]');
+  await app.navigate('/product/B012345678');
+  await app.openForm('[data-action="delete-product"]', '[data-action="confirm-delete-product"]');
   app.q('#toast').textContent = '';
   app.w.dispatchEvent(new app.w.StorageEvent('storage', { key: core.STORAGE_KEY, newValue: same }));
   assert.equal(app.q('#dialog').open, true, 'an identical value must not close the dialog');
@@ -1141,7 +1211,7 @@ test('a real change from another tab never closes a form the user is typing in',
   app.q('#toast').textContent = '';
   const again = { ...next, lists: [{ id: 'x', name: 'New name', items: [] }] };
   app.click('[data-action="close-dialog"]');
-  app.click('[data-action="save"]');
+  app.click('[data-action="list-menu"]');
   await app.openForm('[data-action="new-list"]', '#list-form');
   app.fill('[name="name"]', 'typing');
   app.w.dispatchEvent(new app.w.StorageEvent('storage', { key: core.STORAGE_KEY, newValue: JSON.stringify(again) }));
@@ -1160,7 +1230,8 @@ test('Content-Security-Policy is declared and the app never emits inline styles 
   });
   t.after(() => app.dom.window.close());
   const audit = label => {
-    const bad = app.qa('main *, #dialog *, #suggest-list *, .header *, .footer *').filter(node => node.hasAttribute('style') || [...node.attributes].some(a => a.name.startsWith('on')) || node.tagName === 'SCRIPT');
+    // Scripts may set styles through element.style (the policy allows it); markup may not carry them.
+    const bad = app.qa('main *, #dialog *, #window *, #pop *, #suggest-list *, .top *').filter(node => (node.hasAttribute('style') && !node.matches('#window nav')) || [...node.attributes].some(a => a.name.startsWith('on')) || node.tagName === 'SCRIPT');
     assert.equal(bad.length, 0, `${label}: inline style/handler found on ${bad.map(n => n.outerHTML.slice(0, 80))}`);
   };
   await app.settle(); audit('home');
@@ -1170,9 +1241,14 @@ test('Content-Security-Policy is declared and the app never emits inline styles 
     await wait(60);
     audit(hash);
   }
-  app.click('[data-action="about"]');
-  await app.until(() => app.q('#dialog .about-step'), 'the about dialog');
-  audit('about');
+  for (const path of ['/settings', '/how', '/diagnostics']) {
+    await app.navigate(path);
+    await app.until(() => app.q('#window').open && app.q('#window-body').textContent.length > 100, path);
+    audit(path);
+  }
+  await app.navigate('/');
+  app.click('[data-action="list-menu"]');
+  audit('list menu');
 });
 
 // ---- Phase 2: persistent cache, prefetch, coupon, diagnostics ----
@@ -1188,7 +1264,7 @@ test('a stale product from the persistent cache paints at once, refreshes quietl
   const idb = fakeIDB(), clock = makeClock();
   const first = await boot(null, { idb, now: clock.now, bridge: { product: async () => productDto() } });
   await first.navigate('/product/B000000001');
-  await first.until(() => first.q('.bullets'), 'first load');
+  await first.until(() => first.q('.bullets li'), 'first load');
   first.dom.window.close();
 
   clock.t += 11 * MINUTE;
@@ -1197,8 +1273,8 @@ test('a stale product from the persistent cache paints at once, refreshes quietl
   t.after(() => app.dom.window.close());
   await app.settle();
   await app.navigate('/product/B000000001');
-  await app.until(() => app.q('.bullets'), 'stale page');
-  assert.match(app.q('.price').textContent, /\$12\.50/, 'the cached price stays visible');
+  await app.until(() => app.q('.bullets li'), 'stale page');
+  assert.match(app.q('#detail .price').textContent, /\$12\.50/, 'the cached price stays visible');
   assert.equal(app.q('#sync').textContent, 'Checking for updates…');
   assert.equal(app.q('#sync').getAttribute('role'), 'status');
   assert.equal(app.q('.coupon'), null);
@@ -1206,7 +1282,7 @@ test('a stale product from the persistent cache paints at once, refreshes quietl
   const button = app.q('[data-action="add-cart"]');
   button.focus();
   release();
-  await app.until(() => /9\.99/.test(app.q('.price').textContent), 're-render');
+  await app.until(() => /9\.99/.test(app.q('#detail .price').textContent), 're-render');
   assert.equal(app.q('#sync').textContent, 'Updated just now');
   assert.equal(app.q('.coupon').textContent, 'Save 10% with coupon');
   assert.equal(app.w.document.activeElement.dataset.action, 'add-cart', 'a background refresh keeps keyboard focus');
@@ -1219,7 +1295,7 @@ test('a stale refresh with identical data leaves the page alone, and a fresh ent
   t.after(() => app.dom.window.close());
   await app.settle();
   await app.navigate('/product/B000000001');
-  await app.until(() => app.q('.bullets'), 'load');
+  await app.until(() => app.q('.bullets li'), 'load');
   await app.navigate('/');
   clock.t += 5 * MINUTE;
   await app.navigate('/product/B000000001');
@@ -1239,19 +1315,20 @@ test('a refresh that lands after the user left is dropped without touching the n
   const idb = fakeIDB(), clock = makeClock();
   const first = await boot(null, { idb, now: clock.now, bridge: { product: async () => productDto() } });
   await first.navigate('/product/B000000001');
-  await first.until(() => first.q('.bullets'), 'first load');
+  await first.until(() => first.q('.bullets li'), 'first load');
   first.dom.window.close();
   clock.t += 30 * MINUTE;
   const { gate, release } = gated();
-  const app = await boot(null, { idb, now: clock.now, bridge: { product: async () => { await gate; return productDto({ title: 'Changed title' }); } } });
+  const app = await boot(null, { idb, now: clock.now, bridge: { product: async ({ asin }) => { if (asin !== 'B000000001') return productDto({ asin, title: 'Another product', variants: null }); await gate; return productDto({ title: 'Changed title' }); } } });
   t.after(() => app.dom.window.close());
   await app.settle();
   await app.navigate('/product/B000000001');
-  await app.until(() => app.q('.bullets'), 'stale page');
-  await app.navigate('/lists');
+  await app.until(() => app.q('.bullets li'), 'stale page');
+  await app.navigate('/product/B000000002');
+  await app.until(() => app.q('h1').textContent === 'Another product', 'the next page');
   release();
   await wait(60);
-  assert.equal(app.q('h1').textContent, 'Your lists.');
+  assert.equal(app.w.document.title, 'Another product — Bare');
   assert.doesNotMatch(app.q('main').textContent, /Changed title/);
 });
 
@@ -1259,7 +1336,7 @@ test('when a stale product cannot refresh, the cached page stays with a calm pri
   const idb = fakeIDB(), clock = makeClock();
   const first = await boot(null, { idb, now: clock.now, bridge: { product: async () => productDto() } });
   await first.navigate('/product/B000000001');
-  await first.until(() => first.q('.bullets'), 'first load');
+  await first.until(() => first.q('.bullets li'), 'first load');
   first.dom.window.close();
   clock.t += 2 * 60 * MINUTE;
   const app = await boot(null, { idb, now: clock.now, bridge: { product: async () => { throw 'verify'; } } });
@@ -1269,15 +1346,15 @@ test('when a stale product cannot refresh, the cached page stays with a calm pri
   await app.until(() => /Prices may have changed/.test(app.q('#sync').textContent), 'warning');
   assert.equal(app.q('#sync').textContent, 'Prices may have changed. Amazon confirms the price at checkout.');
   assert.equal(app.q('.status'), null);
-  assert.ok(app.q('.bullets'));
-  assert.match(app.q('.price').textContent, /\$12\.50/);
+  assert.ok(app.q('.bullets li'));
+  assert.match(app.q('#detail .price').textContent, /\$12\.50/);
 });
 
 test('entries older than seven days are ignored and deleted', async t => {
   const idb = fakeIDB(), clock = makeClock();
   const first = await boot(null, { idb, now: clock.now, bridge: { product: async () => productDto() } });
   await first.navigate('/product/B000000001');
-  await first.until(() => first.q('.bullets'), 'first load');
+  await first.until(() => first.q('.bullets li'), 'first load');
   first.dom.window.close();
   clock.t += 8 * 24 * 60 * MINUTE;
   const { gate, release } = gated();
@@ -1286,10 +1363,10 @@ test('entries older than seven days are ignored and deleted', async t => {
   await app.settle();
   await app.navigate('/product/B000000001');
   await wait(30);
-  assert.ok(app.q('.status.loading'), 'treated as a first visit');
-  assert.equal(app.q('.bullets'), null);
+  assert.ok(app.q('.bullets.waiting'), 'treated as a first visit');
+  assert.equal(app.q('.bullets li'), null);
   release();
-  await app.until(() => app.q('.bullets'), 'fresh load');
+  await app.until(() => app.q('.bullets li'), 'fresh load');
 });
 
 test('search results are served stale from the cache and refreshed only when they changed', async t => {
@@ -1305,11 +1382,11 @@ test('search results are served stale from the cache and refreshed only when the
   await app.settle();
   await app.navigate('/search?q=lamp');
   await app.until(() => app.cards().length === 2, 'stale cards');
-  assert.equal(app.q('#sync').textContent, 'Checking for updates…');
+  assert.equal(app.q('#left-status').textContent, 'Checking for updates…');
   assert.equal(app.q('.skeleton'), null);
   release();
   await app.until(() => app.cards().length === 3, 'refreshed cards');
-  assert.equal(app.q('#sync').textContent, 'Updated just now');
+  assert.equal(app.q('#left-status').textContent, 'Updated just now');
   assert.equal(app.requests.filter(r => r.type === 'search').length, 1);
 });
 
@@ -1320,8 +1397,8 @@ test('the persistent cache falls back to memory when IndexedDB is unavailable', 
   await app.navigate('/search?q=lamp');
   await app.until(() => app.cards().length === 1, 'cards');
   await app.navigate('/diagnostics');
-  await app.until(() => app.q('.diag'), 'diagnostics');
-  assert.match(app.q('.diag').textContent, /1 of 300 · this session only/);
+  await app.until(() => app.q('.facts'), 'diagnostics');
+  assert.match(app.q('.facts').textContent, /1 of 300, this session only/);
 });
 
 test('coupon text is sanitized and shown only as a badge beside the product price', async () => {
@@ -1352,7 +1429,7 @@ async function boardWithCards(n, bridge, preload, before) {
   await app.until(() => app.cards().length === n, 'cards');
   return app;
 }
-const link = n => `a.product-art[href="#/product/B0000000${String(n).padStart(2, '0')}"]`;
+const link = n => `a.product-title[href="#/product/B0000000${String(n).padStart(2, '0')}"]`;
 
 test('prefetch warms a product on press, hover, touch and focus, with low priority, and silently', async t => {
   const app = await boardWithCards(6, { product: async ({ asin }) => dtoFor(asin) });
@@ -1386,7 +1463,7 @@ test('prefetch warms a product on press, hover, touch and focus, with low priori
   hover(app, link(1), 'pointerdown');
   await wait(30);
   await app.navigate('/product/B000000001');
-  await app.until(() => app.q('.bullets'), 'instant page');
+  await app.until(() => app.q('.bullets li'), 'instant page');
   assert.equal(productRequests(app).length, count);
   assert.equal(app.q('.status'), null);
 });
@@ -1428,21 +1505,21 @@ test('after a search every result preloads in the background, one at a time, and
   assert.equal(most, 1, 'never two at once');
   // Opening a preloaded result is instant and asks Amazon nothing more.
   await app.navigate('/product/B000000004');
-  await app.until(() => app.q('.bullets'), 'instant page');
+  await app.until(() => app.q('.bullets li'), 'instant page');
   assert.equal(app.q('.status'), null);
   await wait(40);
   assert.equal(productRequests(app).length, 6);
 });
 
-test('a hover crossing the photo inside a product link still counts, and leaving the link cancels it', async t => {
+test('a hover crossing something inside a product link still counts, and leaving the link cancels it', async t => {
   const app = await boardWithCards(3, { product: async ({ asin }) => dtoFor(asin) });
   t.after(() => app.dom.window.close());
-  const card = app.q(link(1)), photo = card.querySelector('img');
+  const card = app.q(link(1)), inside = card.appendChild(app.w.document.createElement('b'));
   hover(app, link(1), 'pointermove');
-  photo.dispatchEvent(new app.w.Event('pointermove', { bubbles: true }));
-  photo.dispatchEvent(new app.w.Event('pointerleave')); // back onto the link's own edge: still on the link
+  inside.dispatchEvent(new app.w.Event('pointermove', { bubbles: true }));
+  inside.dispatchEvent(new app.w.Event('pointerleave')); // back onto the link's own edge: still on the link
   hover(app, link(1), 'pointermove');
-  await app.until(() => productRequests(app).length === 1, 'hover through the photo');
+  await app.until(() => productRequests(app).length === 1, 'hover through it');
   hover(app, link(2), 'pointermove');
   hover(app, link(2), 'pointerleave');
   await wait(200);
@@ -1462,7 +1539,7 @@ test('results on screen preload first, and slow connections skip the background 
   watched.fn(shown.map(target => ({ target, isIntersecting: true })));
   for (let n = 1; n <= 6; n++) await app.until(() => productRequests(app).length >= n, `result ${n}`);
   assert.deepEqual(productRequests(app).map(r => r.payload.asin), ['B000000004', 'B000000005', 'B000000001', 'B000000002', 'B000000003', 'B000000006']);
-  const body = app.q('#search-body');
+  const body = app.q('#rows');
   body.innerHTML = body.innerHTML; // the same results drawn again: new card elements
   await app.until(() => watched.links.length === 6 && watched.links[0].isConnected, 'redrawn cards watched again');
 
@@ -1584,10 +1661,10 @@ test('visiting a product that is being prefetched reuses the request in flight',
   await app.until(() => productRequests(app).length === 1, 'prefetch');
   await app.navigate('/product/B000000001');
   await wait(30);
-  assert.ok(app.q('.status.loading'));
+  assert.ok(app.q('.bullets.waiting'));
   assert.equal(productRequests(app).length, 1, 'no second request');
   release();
-  await app.until(() => app.q('.bullets'), 'page');
+  await app.until(() => app.q('.bullets li'), 'page');
   assert.equal(productRequests(app).length, 1);
 });
 
@@ -1601,7 +1678,7 @@ test('a failed prefetch is silent, and the page visit then asks normally', async
   assert.equal(app.q('.status.error'), null);
   assert.equal(app.q('#toast').classList.contains('visible'), false);
   await app.navigate('/product/B000000001');
-  await app.until(() => app.q('.bullets'), 'page');
+  await app.until(() => app.q('.bullets li'), 'page');
   assert.deepEqual(productRequests(app).map(r => r.payload), [{ asin: 'B000000001', priority: 'low' }, { asin: 'B000000001' }]);
 });
 
@@ -1611,7 +1688,7 @@ test('without the bridge, hovering a product sends nothing', async t => {
   app.w.addEventListener('message', event => { if (event.data?.direction === 'request') posted.push(event.data.type); });
   await app.settle();
   posted.length = 0;
-  hover(app, 'a.product-art', 'pointerdown');
+  hover(app, 'a.product-title', 'pointerdown');
   hover(app, 'a.product-title', 'focusin');
   await wait(30);
   assert.deepEqual(posted, []);
@@ -1621,22 +1698,26 @@ test('diagnostics shows bridge status and a request log without queries or ASINs
   const app = await boot(null, { bridge: { search: async () => results([item(1)]), product: async () => productDto(), suggest: async () => { throw 'busy'; } } });
   t.after(() => app.dom.window.close());
   await app.settle();
-  assert.equal(app.q('.footer a[href="#/diagnostics"]').textContent, 'Diagnostics');
+  assert.equal(app.q('#menu a[href="#/diagnostics"]').textContent, 'Diagnostics');
   await app.navigate('/search?q=secret+walrus');
   await app.until(() => app.cards().length === 1, 'cards');
   await app.navigate('/product/B000000001');
-  await app.until(() => app.q('.bullets'), 'product');
+  await app.until(() => app.q('.bullets li'), 'product');
   await app.navigate('/diagnostics');
-  await app.until(() => app.q('.diag'), 'diagnostics');
-  const text = app.q('main').textContent;
+  await app.until(() => app.q('.facts'), 'diagnostics');
+  const text = app.q('#window').textContent;
   assert.match(text, /Connected/);
   assert.match(text, /2\.0\.0/);
-  assert.deepEqual(app.qa('.specs tbody tr').map(tr => [...tr.cells].map(c => c.textContent)).map(([type, ms, result]) => [type, /^\d+ ms$/.test(ms), result]), [['product', true, 'ok'], ['search', true, 'ok']]);
+  assert.deepEqual(app.qa('.log tbody tr').map(tr => [...tr.cells].map(c => c.textContent)).map(([type, ms, result]) => [type, /^\d+ ms$/.test(ms), result]), [['product', true, 'ok'], ['search', true, 'ok']]);
   assert.doesNotMatch(text, /walrus|B000000001|Item 1/);
-  assert.match(app.q('.diag').textContent, /Cached Amazon pages[^]*[1-9]\d* of 300/);
+  assert.match(app.q('.facts').textContent, /Cached Amazon pages[^]*[1-9]\d* of 300/);
   const before = app.requests.filter(r => r.type === 'search').length;
   app.click('[data-action="clear-cache"]');
-  await app.until(() => /Cached Amazon pages0 of 300/.test(app.q('.diag')?.textContent ?? ''), 'cleared');
+  await app.until(() => /Cached Amazon pages0 of 300/.test(app.q('.facts')?.textContent ?? ''), 'cleared');
+  app.click('#window nav a[href="#/how"]');
+  await wait(30);
+  app.click('#window nav a[href="#/diagnostics"]');
+  await app.until(() => /Cached Amazon pages0 of 300/.test(app.q('.facts')?.textContent ?? ''), 'still cleared: nothing is asked for again behind the window');
   await app.navigate('/search?q=secret+walrus');
   await app.until(() => app.cards().length === 1, 'cards again');
   assert.equal(app.requests.filter(r => r.type === 'search').length, before + 1, 'the in-memory cache was cleared too');
@@ -1646,15 +1727,15 @@ test('diagnostics keeps only the last twenty requests and works without the brid
   const app = await boot(); t.after(() => app.dom.window.close());
   await app.settle();
   await app.navigate('/diagnostics');
-  await app.until(() => app.q('.diag'), 'diagnostics');
-  assert.match(app.q('.diag').textContent, /BridgeNot detected/);
-  assert.match(app.q('main').textContent, /None yet this session/);
+  await app.until(() => app.q('.facts'), 'diagnostics');
+  assert.match(app.q('.facts').textContent, /BridgeNot detected/);
+  assert.match(app.q('#window').textContent, /None yet this session/);
   const bridge = await boot(null, { bridge: { suggest: async () => ({ suggestions: [] }) } }); t.after(() => bridge.dom.window.close());
   await bridge.settle();
   for (let i = 0; i < 25; i++) { bridge.fill('#search', `lamp ${i}`); await wait(5); }
   await bridge.navigate('/diagnostics');
-  await bridge.until(() => bridge.q('.diag'), 'diagnostics');
-  assert.ok(bridge.qa('.specs tbody tr').length <= 20);
+  await bridge.until(() => bridge.q('.facts'), 'diagnostics');
+  assert.ok(bridge.qa('.log tbody tr').length <= 20);
 });
 
 test('delete all items also clears cached Amazon data', async t => {
@@ -1663,9 +1744,10 @@ test('delete all items also clears cached Amazon data', async t => {
   await app.settle();
   await app.navigate('/search?q=lamp');
   await app.until(() => app.cards().length === 1, 'cards');
-  await app.navigate('/');
-  app.click('[data-action="delete-all"]');
-  app.click('[data-action="confirm-delete-all"]');
+  await app.navigate('/settings');
+  await app.until(() => app.q('[data-action="data:delete-all"]'), 'settings');
+  app.click('[data-action="data:delete-all"]');
+  app.click('[data-action="data:confirm-delete-all"]');
   await app.navigate('/search?q=lamp');
   await app.until(() => app.cards().length === 1, 'cards again');
   assert.equal(app.requests.filter(r => r.type === 'search').length, 2);
@@ -1686,7 +1768,7 @@ const chooseFile = async (app, text, name = 'bare-backup.json') => {
 
 test('Your data shows counts and downloads a backup file of everything saved', async t => {
   const app = await boot(saved3()); t.after(() => app.dom.window.close());
-  assert.equal(app.q('.footer a[href="#/settings"]').textContent, 'Your data');
+  assert.equal(app.q('#menu a[href="#/settings"]').textContent, 'Your data');
   const downloads = [];
   let blob;
   app.w.URL.createObjectURL = value => { blob = value; return 'blob:http://localhost:3000/backup'; };
@@ -1695,7 +1777,7 @@ test('Your data shows counts and downloads a backup file of everything saved', a
   await app.navigate('/settings');
   await app.until(() => app.q('.data-tools'), 'settings');
   assert.equal(app.w.document.title, 'Your data — Bare');
-  assert.match(app.q('.diag').textContent, /Saved products3[^]*Lists1[^]*Cart items2/);
+  assert.match(app.q('.counts').textContent, /Products3[^]*Lists1[^]*Cart items3/);
   app.click('[data-action="data:backup-download"]');
   await app.until(() => downloads.length, 'download');
   assert.match(downloads[0].download, /^bare-backup-\d{4}-\d{2}-\d{2}\.json$/);
@@ -1721,7 +1803,7 @@ test('restoring a backup asks first, then merges or replaces', async t => {
   assert.deepEqual(app.stored().products.map(p => p.id), ['B000000009', 'B000000001', 'B000000002', 'B000000003']);
   assert.equal(app.q('#cart-count').textContent, '4');
   assert.match(app.q('#toast').textContent, /Added 3 products, 2 cart items\./);
-  assert.match(app.q('.diag').textContent, /Saved products4/, 'the page re-rendered with the new counts');
+  assert.match(app.q('.counts').textContent, /Products4/, 'the page re-rendered with the new counts');
   await chooseFile(app, backup);
   app.click('[data-action="data:restore-replace"]');
   assert.deepEqual(app.stored(), core.normalizeState(saved3()));
@@ -1766,11 +1848,11 @@ test('a cart sent as a link is shown first, then added to the cart on another de
   const receiver = await boot({ products: [{ id: 'B000000001', title: 'My own title' }], cart: [{ id: 'B000000001', quantity: 5 }] });
   t.after(() => receiver.dom.window.close());
   await receiver.navigate(new URL(link).hash.slice(1));
-  await receiver.until(() => receiver.q('[data-action="data:confirm-import"]'), 'import page');
+  await receiver.until(() => receiver.q('[data-action="data:confirm-import"]'), 'import question');
   assert.equal(receiver.w.document.title, 'Add to cart — Bare');
-  assert.match(receiver.q('main').textContent, /3 items\. Nothing changes/);
-  assert.equal(receiver.q('main b'), null, 'titles from a link are text, not markup');
-  assert.match(receiver.q('main').textContent, /<b>Item 2<\/b>/);
+  assert.match(receiver.q('#dialog').textContent, /3 items from another device\. Nothing changes/);
+  assert.equal(receiver.q('#dialog .name b'), null, 'titles from a link are text, not markup');
+  assert.match(receiver.q('#dialog').textContent, /<b>Item 2<\/b>/);
   assert.equal(receiver.stored().cart.length, 1, 'nothing changes before confirming');
   receiver.click('[data-action="data:confirm-import"]');
   await wait(20);
@@ -1783,9 +1865,11 @@ test('a cart sent as a link is shown first, then added to the cart on another de
 test('a damaged cart link explains itself and changes nothing', async t => {
   const app = await boot(saved3()); t.after(() => app.dom.window.close());
   await app.navigate('/import?cart=v1.broken!!');
-  await app.until(() => /didn’t work/.test(app.q('h1')?.textContent ?? ''), 'error page');
+  await app.until(() => /didn’t work/.test(app.q('#dialog-title')?.textContent ?? ''), 'the explanation');
   assert.equal(app.q('[data-action="data:confirm-import"]'), null);
   assert.deepEqual(app.stored(), saved3());
+  app.click('[data-action="close-dialog"]');
+  assert.equal(app.w.location.hash, '#/', 'the damaged link leaves the address');
 });
 
 test('a link that only raises quantities says so, and a failed save adds nothing', async t => {
@@ -1816,7 +1900,7 @@ test('a change from another tab leaves the restore question open, and focus land
   app.w.dispatchEvent(new app.w.StorageEvent('storage', { key: core.STORAGE_KEY, newValue: next }));
   assert.equal(app.q('#dialog').open, true);
   app.click('[data-action="data:restore-merge"]');
-  assert.equal(app.w.document.activeElement, app.q('#main'));
+  assert.equal(app.w.document.activeElement, app.q('#window-body'));
   assert.deepEqual(app.stored().cart, [], 'the merge started from the newest data');
   assert.ok(app.stored().products.some(p => p.id === 'B000000008'));
 });
@@ -1883,7 +1967,7 @@ const backFromGoogle = ({ picture, proof = 'proof-1', cookie = proof } = {}) => 
   let jar = cookie ? `__Host-bare_signin=${cookie}` : '';
   Object.defineProperty(w.document, 'cookie', { configurable: true, get: () => jar, set: value => { if (/^__Host-bare_signin=;.*Max-Age=0/.test(value)) jar = ''; } });
 };
-const header = app => ({ signIn: !app.q('#account-sign-in').hidden, avatar: !app.q('#account-avatar').hidden, picture: app.q('#account-avatar img')?.getAttribute('src') ?? null });
+const header = app => ({ signIn: !app.q('#account-sign-in').hidden, avatar: app.q('#account-avatar').classList.contains('signed-in'), picture: app.q('#account-avatar img')?.getAttribute('src') ?? null });
 
 async function unlockSync(app, secret = PASS) {
   await app.until(() => app.q('#sync-form [name="secret"]'), 'unlock form');
@@ -2081,9 +2165,10 @@ test('local edits announce themselves for sync, including delete all', async t =
   app.w.addEventListener('bare-change', () => changes++);
   await app.navigate('/cart');
   app.click('[data-action="quantity"][data-delta="1"]');
-  await app.navigate('/');
-  app.click('[data-action="delete-all"]');
-  app.click('[data-action="confirm-delete-all"]');
+  await app.navigate('/settings');
+  await app.until(() => app.q('[data-action="data:delete-all"]'), 'settings');
+  app.click('[data-action="data:delete-all"]');
+  app.click('[data-action="data:confirm-delete-all"]');
   assert.ok(changes >= 2, `saw ${changes} change events`);
 });
 
@@ -2094,17 +2179,17 @@ test('the header shows Sign in, then the Google picture, and its menu signs out'
   t.after(() => app.dom.window.close());
   assert.deepEqual(header(app), { signIn: true, avatar: false, picture: null });
   app.click('#account-sign-in');
-  await app.until(() => app.q('#account-menu:not([hidden]) a[href="./auth/google/start"]'), 'sign-in dropdown');
-  assert.equal(app.q('#dialog').open, false, 'a dropdown, not a dialog');
-  assert.equal(app.q('#account-sign-in').getAttribute('aria-expanded'), 'true');
-  assert.match(app.q('#account-menu').textContent, /never your email/);
+  await app.until(() => app.q('#dialog').open && app.q('#dialog a[href="./auth/google/start"]'), 'sign-in question');
+  assert.match(app.q('#dialog').textContent, /never your email/);
+  assert.equal(app.w.document.activeElement, app.q('#dialog a[href="./auth/google/start"]'));
+  app.click('[data-action="close-dialog"]');
+  assert.equal(app.q('#dialog').open, false);
+  const open = () => app.q('#menu').classList.contains('show') && app.q('#account-avatar').getAttribute('aria-expanded') === 'true';
+  app.click('#account-avatar');
+  assert.ok(open());
+  assert.equal(app.w.document.activeElement, app.q('#account-sign-in'), 'signed out, the menu starts with Sign in');
   app.click('main'); // a click outside closes it
-  assert.equal(app.q('#account-menu').hidden, true);
-  assert.equal(app.q('#account-sign-in').getAttribute('aria-expanded'), 'false');
-  app.click('#account-sign-in');
-  await app.until(() => !app.q('#account-menu').hidden, 'reopened');
-  app.click('#account-sign-in'); // the button toggles it
-  assert.equal(app.q('#account-menu').hidden, true);
+  assert.ok(!open());
 
   await srv.signIn(jar);
   app.dom.window.close();
@@ -2118,22 +2203,23 @@ test('the header shows Sign in, then the Google picture, and its menu signs out'
 
   await app.navigate('/lists');
   app.click('#account-avatar');
-  await app.until(() => !app.q('#account-menu').hidden && /Up to date/.test(app.q('#account-sync')?.textContent), 'sync status in the menu');
+  await app.until(() => open() && /Up to date/.test(app.q('#account-sync')?.textContent), 'sync status in the menu');
   assert.ok(app.q('#account-menu [data-action="data:sync-now"]'), 'Sync now');
-  assert.equal(app.q('#account-menu .account-head img').getAttribute('src'), PICTURE);
+  assert.equal(app.q('#account-sign-in').hidden, true);
   app.key('#account-menu button', 'Escape');
-  assert.equal(app.q('#account-menu').hidden, true, 'Esc closes it');
+  assert.ok(!open(), 'Esc closes it');
   assert.equal(app.w.document.activeElement, app.q('#account-avatar'), 'and puts focus back on the picture');
   app.click('#account-avatar');
-  await app.until(() => !app.q('#account-menu').hidden, 'menu again');
-  app.click('#account-menu [data-action="data:account-settings"]');
-  assert.equal(app.q('#account-menu').hidden, true);
-  await app.until(() => app.q('#sync-section .sync-status'), 'settings page');
+  app.click('#menu a[href="#/settings"]');
+  assert.ok(!open());
+  await app.until(() => app.q('#window').open && app.q('#sync-section .sync-status'), 'settings window');
+  app.click('[data-action="close-window"]');
+  await wait(30);
 
   app.click('#account-avatar');
-  await app.until(() => !app.q('#account-menu').hidden && app.q('#account-menu .sign-out'), 'account menu');
-  app.click('#account-menu .sign-out');
-  assert.equal(app.q('#account-menu').hidden, true, 'a choice closes the dropdown');
+  await app.until(() => open() && app.q('#account-menu [data-action="data:sync-signout"]'), 'account menu');
+  app.click('#account-menu [data-action="data:sync-signout"]');
+  assert.ok(!open(), 'a choice closes the menu');
   app.click('[data-action="data:sync-signout-confirm"]');
   await app.until(() => header(app).signIn, 'Sign in again');
   assert.deepEqual(header(app), { signIn: true, avatar: false, picture: null }, 'the picture is gone too');
@@ -2199,14 +2285,13 @@ test('the account menu asks the server each time it opens, and follows a sign-ou
   await srv.signIn(jar);
   await setUpSync(app);
   app.click('#account-avatar');
-  await app.until(() => !app.q('#account-menu').hidden && app.q('#account-sync'), 'signed-in menu');
+  await app.until(() => !app.q('#account-menu').hidden && /Up to date/.test(app.q('#account-sync').textContent), 'signed-in menu');
   jar.clear(); // signed out elsewhere (another tab or device ended the session)
   app.w.localStorage.removeItem('bare-account-v1');
   app.w.dispatchEvent(new app.w.StorageEvent('storage', { key: 'bare-account-v1' }));
-  assert.equal(app.q('#account-menu').hidden, true, 'the stale menu closes');
-  await app.until(() => header(app).signIn, 'header shows Sign in');
+  await app.until(() => header(app).signIn && app.q('#account-menu').hidden, 'the open menu shows Sign in, not "Signed in with Google"');
   app.click('#account-sign-in');
-  await app.until(() => !app.q('#account-menu').hidden && app.q('#account-menu a[href="./auth/google/start"]'), 'signed-out menu, not "Signed in with Google"');
+  await app.until(() => app.q('#dialog').open && app.q('#dialog a[href="./auth/google/start"]'), 'the sign-in question');
 });
 
 test('Sign out anyway clears the browser even when changes couldn’t be saved', async t => {
@@ -2503,4 +2588,453 @@ test('a locked device with unsynced changes can still be signed out knowingly', 
   app.click('[data-action="data:sync-signout-anyway"]');
   await app.until(() => header(app).signIn, 'signed out');
   assert.equal(app.stored().products.length, 0);
+});
+
+// ---- Three panels, the settings window, and small behaviors ----
+/** A computer-sized window: the three panels are side by side. */
+const onDesktop = w => { w.matchMedia = query => ({ matches: query.includes('min-width: 861px'), addEventListener() {}, removeEventListener() {} }); };
+
+test('side by side, results stay beside the product, and the first one shows without adding a step to Back', async t => {
+  const app = await boot(null, { before: onDesktop, bridge: { search: async ({ q }) => results([item(1), item(2), item(3, { sponsored: true })], { q }), product: async ({ asin }) => productDto({ asin, title: `Full ${asin}`, variants: null }) } });
+  t.after(() => app.dom.window.close());
+  await app.settle();
+  app.fill('#search', 'lamp');
+  app.submit('#search-form');
+  await app.until(() => app.q('#detail h1')?.textContent === 'Full B000000001', 'the first result in the middle');
+  assert.equal(app.w.location.hash, '#/search?q=lamp', 'showing it is not a move');
+  assert.equal(app.q('.product-title[aria-current="true"]').textContent, 'Item 1');
+  const [first, second] = app.cards(), steps = app.w.history.length;
+  first.querySelector('.product-title').click();
+  await wait(15);
+  assert.equal(app.w.history.length, steps, 'choosing what is already open adds no step');
+  second.querySelector('.product-title').focus();
+  second.querySelector('.product-title').click();
+  await app.until(() => app.q('#detail h1')?.textContent === 'Full B000000002', 'the second result');
+  assert.equal(app.cards()[1], second, 'the results were not redrawn');
+  assert.equal(app.w.document.activeElement, second.querySelector('.product-title'), 'focus stays in the results');
+  assert.equal(app.q('.product-title[aria-current="true"]').textContent, 'Item 2');
+  assert.equal(app.requests.filter(r => r.type === 'search').length, 1);
+  app.w.history.back();
+  await app.until(() => app.w.location.hash === '#/search?q=lamp', 'back');
+  await app.until(() => app.q('#detail h1').textContent === 'Full B000000001', 'the first result again, as when the list opened');
+  // The keyboard goes up and down the results.
+  first.querySelector('.product-title').focus();
+  app.key('.product-title', 'ArrowDown');
+  assert.equal(app.w.document.activeElement, second.querySelector('.product-title'));
+  // Another search starts over with its own first result.
+  await app.navigate('/search?q=desk');
+  await app.until(() => app.q('#detail h1')?.textContent === 'Full B000000001', 'its first result');
+});
+
+test('on a phone the Back links go back instead of piling up steps, and focus returns to the row', async t => {
+  const app = await boot({ products: [{ id: 'B012345678', title: 'Lamp', price: 20 }, { id: 'B087654321', title: 'Notebook', price: 5 }], cart: [{ id: 'B012345678', quantity: 1 }] });
+  t.after(() => app.dom.window.close());
+  const { w, q } = app, screen = () => w.document.body.dataset.screen;
+  await app.navigate('/');
+  assert.equal(screen(), 'list');
+  assert.equal(q('#detail').textContent, '', 'nothing is opened by itself');
+  const steps = w.history.length;
+  app.click('.product-title[href="#/product/B087654321"]');
+  await app.until(() => screen() === 'product', 'product screen');
+  assert.equal(w.document.activeElement, q('#mid'));
+  app.click('#back');
+  await app.until(() => screen() === 'list', 'back to the list');
+  await wait(15);
+  assert.equal(w.history.length, steps + 1);
+  assert.equal(w.document.activeElement.getAttribute('href'), '#/product/B087654321', 'the row that was opened');
+  await app.navigate('/product/B012345678');
+  app.click('#sumbar');
+  await app.until(() => screen() === 'cart', 'cart screen');
+  assert.equal(q('#close-cart').getAttribute('href'), '#/product/B012345678', 'closing the cart leads back to the product');
+  app.click('#close-cart');
+  await app.until(() => screen() === 'product', 'the product again');
+});
+
+test('the settings window opens over what was on screen, shares one step between its tabs, and closes back to it', async t => {
+  const privacy = await readFile(new URL('../public/privacy.html', import.meta.url), 'utf8');
+  const app = await boot({ products: [{ id: 'B012345678', title: 'Lamp', price: 20 }] }, { fetch: async url => String(url).endsWith('privacy.html') ? new Response(privacy) : new Response('', { status: 404 }) });
+  t.after(() => app.dom.window.close());
+  const { w, q } = app;
+  await app.navigate('/product/B012345678');
+  const steps = w.history.length;
+  app.click('#menu a[href="#/settings"]');
+  await app.until(() => q('#window').open && q('.data-tools'), 'Your data');
+  assert.equal(w.document.title, 'Your data — Bare');
+  assert.equal(q('#detail h1').textContent, 'Lamp', 'the product is still behind it');
+  app.click('#window nav a[href="#/privacy"]');
+  await app.until(() => /Last updated/.test(q('#window-body').textContent), 'the privacy text');
+  assert.equal(q('#window-title').textContent, 'Privacy');
+  assert.match(q('#window-body').textContent, /What Bare stores|end-to-end/i);
+  assert.equal(q('#window-body h2'), null, 'its headings sit under the window’s title');
+  assert.ok(app.qa('#window-body a').every(a => a.target === '_blank'), 'links open beside Bare');
+  app.click('#window nav a[href="#/how"]');
+  await app.until(() => q('#window-body .steps'), 'How it works');
+  assert.equal(q('#window nav [aria-current="page"]').textContent, 'How it works');
+  assert.equal(w.history.length, steps + 1, 'the tabs share one step');
+  app.click('[data-action="close-window"]');
+  await app.until(() => w.location.hash === '#/product/B012345678', 'back to the product');
+  assert.equal(q('#window').open, false);
+  assert.equal(w.document.title, 'Lamp — Bare');
+  // Opened by its own address, it closes to the start page.
+  const direct = await boot(null, { before: win => win.history.replaceState(null, '', '#/how') });
+  t.after(() => direct.dom.window.close());
+  await direct.until(() => direct.q('#window').open && direct.q('.steps'), 'How it works by its address');
+  direct.click('[data-action="close-window"]');
+  await direct.until(() => direct.w.location.hash === '#/', 'the start page');
+  assert.equal(direct.w.document.activeElement, direct.q('#left'), 'focus lands on what is shown');
+});
+
+test('the last one of a product leaves the cart with an Undo that puts it back in its place', async t => {
+  const app = await boot(saved3()); t.after(() => app.dom.window.close());
+  await app.navigate('/cart');
+  const less = app.q('.cart-item[data-id="B000000001"] [data-delta="-1"]');
+  assert.equal(less.getAttribute('aria-label'), 'Decrease quantity of Item 1');
+  less.click();
+  assert.equal(less.getAttribute('aria-label'), 'Remove Item 1 from cart');
+  less.click();
+  assert.deepEqual(app.stored().cart.map(c => c.id), ['B000000002']);
+  assert.equal(app.w.document.activeElement.dataset.id, 'B000000002', 'focus moves to the next line');
+  assert.match(app.q('#toast').textContent, /Removed from your cart\.Undo/);
+  app.click('#toast [data-action="undo"]');
+  assert.deepEqual(app.stored().cart, [{ id: 'B000000001', quantity: 1 }, { id: 'B000000002', quantity: 1 }]);
+  assert.deepEqual(app.qa('.cart-item').map(el => el.dataset.id), ['B000000001', 'B000000002']);
+  assert.equal(app.q('#toast').classList.contains('visible'), false);
+  assert.equal(app.w.document.activeElement.getAttribute('aria-label'), 'Increase quantity of Item 1', 'focus goes to the line that came back');
+});
+
+test('the total says when an item has no saved price', async t => {
+  const app = await boot({ products: [{ id: 'B000000001', title: 'Priced', price: 10 }, { id: 'B000000002', title: 'Not priced' }], cart: [{ id: 'B000000001', quantity: 2 }, { id: 'B000000002', quantity: 1 }] });
+  t.after(() => app.dom.window.close());
+  await app.navigate('/cart');
+  assert.match(app.q('.summary-total').textContent, /Known total\$20\.00/);
+  assert.match(app.q('.summary').textContent, /1 item has no saved price and isn’t in this total/);
+});
+
+test('going back to results that have gone stale refreshes them quietly', async t => {
+  const clock = makeClock();
+  let price = 10;
+  const app = await boot(null, { now: clock.now, bridge: { search: async () => results([item(1, { price })]), product: async () => productDto() } });
+  t.after(() => app.dom.window.close());
+  await app.settle();
+  await app.navigate('/search?q=lamp');
+  await app.until(() => app.cards().length === 1, 'cards');
+  await app.navigate('/product/B000000001');
+  clock.t += 5 * MINUTE;
+  await app.navigate('/search?q=lamp');
+  assert.equal(app.requests.filter(r => r.type === 'search').length, 1, 'still fresh');
+  await app.navigate('/product/B000000001');
+  clock.t += 11 * MINUTE;
+  price = 8;
+  await app.navigate('/search?q=lamp');
+  await app.until(() => /\$8\.00/.test(app.q('#rows .price').textContent), 'the new price');
+  assert.equal(app.requests.filter(r => r.type === 'search').length, 2);
+});
+
+test('a Back link never leaves Bare: it goes back only when the step behind is where it leads', async t => {
+  const start = hash => boot({ products: [{ id: 'B012345678', title: 'Lamp', price: 20 }], cart: [{ id: 'B012345678', quantity: 1 }] }, { before: win => win.history.replaceState(null, '', hash) });
+  // A product opened by its own address, then a search, then the browser's Back: nothing of Bare is behind it now.
+  const app = await start('#/product/B012345678'); t.after(() => app.dom.window.close());
+  await app.navigate('/search?q=lamp');
+  app.w.history.back();
+  await app.until(() => app.w.location.hash === '#/product/B012345678', 'the product');
+  await wait(15);
+  const steps = [];
+  app.w.history.back = () => steps.push('back');
+  app.click('#back');
+  await app.until(() => app.w.location.hash === '#/search?q=lamp', 'the results');
+  assert.deepEqual(steps, [], 'by going there, not back');
+  // The same for a cart opened by its own address.
+  const cart = await start('#/cart'); t.after(() => cart.dom.window.close());
+  await cart.navigate('/product/B012345678');
+  cart.w.history.back();
+  await cart.until(() => cart.w.location.hash === '#/cart', 'the cart');
+  await wait(15);
+  cart.w.history.back = () => steps.push('back');
+  assert.equal(cart.q('#close-cart').getAttribute('href'), '#/');
+  cart.click('#close-cart');
+  await cart.until(() => cart.w.location.hash === '#/', 'the list');
+  assert.deepEqual(steps, []);
+});
+
+test('the open product follows changes to the saved copy: an edited note, and a removal', async t => {
+  const app = await boot({ products: [{ id: 'B000000001', title: 'Item 1', price: 20, note: 'old note' }] }, { before: onDesktop, bridge: { product: async () => productDto({ variants: null }) } });
+  t.after(() => app.dom.window.close());
+  await app.until(() => app.q('#detail .bullets li'), 'the product beside the list');
+  await app.openForm('[data-action="edit-product"]');
+  app.fill('[name="note"]', 'new note');
+  app.submit('#import-form');
+  await app.until(() => /new note/.test(app.q('.user-note').textContent), 'the new note');
+  // On a phone: remove it on its own page, then go back to that page.
+  const phone = await boot({ products: [{ id: 'B000000001', title: 'Item 1', price: 20, note: 'old note' }] }, { bridge: { product: async () => productDto({ variants: null }) } });
+  t.after(() => phone.dom.window.close());
+  await phone.navigate('/product/B000000001');
+  await phone.until(() => phone.q('#detail .bullets li'), 'the product');
+  await phone.openForm('[data-action="delete-product"]', '[data-action="confirm-delete-product"]');
+  phone.click('[data-action="confirm-delete-product"]');
+  await phone.until(() => phone.w.location.hash === '#/', 'the list');
+  phone.w.history.back();
+  await phone.until(() => phone.w.location.hash === '#/product/B000000001', 'the page again');
+  await wait(15);
+  assert.equal(phone.q('.user-note'), null);
+  assert.equal(phone.q('[data-action="delete-product"]'), null);
+});
+
+/** A search whose brands add up like Amazon's: each option's link carries the choices already made. */
+const brandSearch = names => async ({ q, rh = '' }) => {
+  const on = rh.replace('p_123:', '').split('|').filter(Boolean);
+  const link = set => set.length ? `p_123:${set.join('|')}` : '';
+  return results([item(1), item(2, { sponsored: true })], { q, filters: [{ title: 'Brands', key: 'p_123', multi: true, clear: null, options: names.map((label, i) => {
+    const id = String(i + 1), selected = on.includes(id);
+    return { label, selected, rh: link(selected ? on.filter(x => x !== id) : [...on, id]), q: null };
+  }) }] });
+};
+
+test('filters chosen quickly one after another all apply', async t => {
+  const answer = brandSearch(['Anker', 'Belkin', 'Casio']);
+  const app = await boot(null, { before: onDesktop, bridge: { search: async payload => { await wait(60); return answer(payload); }, product: async ({ asin }) => productDto({ asin, variants: null }) } });
+  t.after(() => app.dom.window.close());
+  await app.settle();
+  await app.navigate('/search?q=lamp');
+  await app.openFilters();
+  for (const name of ['Anker', 'Belkin', 'Casio']) { app.click(`#pop [data-key="p_123:${name}"]`); await wait(15); }
+  await app.until(() => decodeURIComponent(app.w.location.hash).endsWith('p_123:1|2|3'), 'all three');
+  await app.until(() => app.qa('#pop .filter-option[aria-current="true"]').length === 3 && app.cards().length, 'all three marked');
+  // One still waiting when the person leaves the search is dropped.
+  app.click('#pop [data-key="p_123:Anker"]'); await wait(15);
+  app.click('#pop [data-key="p_123:Belkin"]');
+  const left = app.w.location.hash;
+  await app.navigate('/');
+  await app.navigate(left.slice(1));
+  await app.until(() => app.cards().length && app.q('.applied'), 'results');
+  await wait(120);
+  assert.equal(app.w.location.hash, left);
+  // Nor does it pull anyone back from a product or the settings window.
+  for (const away of ['/product/B000000002', '/how']) {
+    await app.navigate(`/search?q=lamp+for${away.slice(0, 4)}&rh=p_123:1`); // nothing of it cached yet
+    await app.until(() => app.cards().length && app.q('.applied'), 'results');
+    if (!app.q('#pop').classList.contains('show')) await app.openFilters();
+    app.click('#pop .filter-option[aria-current="false"]'); await wait(15);
+    app.click('#pop .filter-option[aria-current="true"]');
+    await app.navigate(away);
+    await wait(150);
+    assert.equal(app.w.location.hash, `#${away}`);
+  }
+});
+
+test('Show sponsored never brings back results of another search', async t => {
+  const answer = brandSearch(['Anker']);
+  const app = await boot(null, { before: onDesktop, bridge: { search: async payload => { if (payload.rh) throw new Error('verify'); return answer(payload); }, product: async ({ asin }) => productDto({ asin, variants: null }) } });
+  t.after(() => app.dom.window.close());
+  await app.settle();
+  await app.navigate('/search?q=lamp');
+  await app.openFilters();
+  app.click('#pop [data-key="p_123:Anker"]');
+  await app.until(() => app.q('#rows .status.error'), 'the error');
+  app.click('#pop [data-action="toggle-sponsored"]');
+  assert.ok(app.q('#rows .status.error'), 'the error stays');
+  assert.equal(app.cards().length, 0);
+});
+
+test('a change from another tab leaves an open cart link question alone', async t => {
+  const state = core.normalizeState({ products: [{ id: 'B012345678', title: 'Lamp', price: 20 }], cart: [{ id: 'B012345678', quantity: 1 }] });
+  const app = await boot(state); t.after(() => app.dom.window.close());
+  await app.navigate(`/import?cart=${core.encodeCart(state.cart, state.products)}`);
+  await app.until(() => app.q('#dialog').open && app.q('#incoming'), 'the question');
+  const next = { ...state, products: [{ ...state.products[0], note: 'Changed' }] };
+  app.w.dispatchEvent(new app.w.StorageEvent('storage', { key: core.STORAGE_KEY, newValue: JSON.stringify(next) }));
+  await wait(15);
+  assert.equal(app.q('#dialog').open, true);
+  assert.match(app.w.location.hash, /^#\/import/);
+});
+
+test('typing in the Saved search keeps its place for the tab and a reload', async t => {
+  const app = await boot(saved3(), { before: onDesktop }); t.after(() => app.dom.window.close());
+  await app.navigate('/product/B000000002');
+  app.fill('#saved-q', 'item 1');
+  assert.equal(app.q('[data-tab="saved"]').getAttribute('href'), '#/?q=item+1');
+  assert.equal(JSON.parse(app.w.sessionStorage.getItem('bare-left-v1')).left, '#/?q=item+1');
+  app.click('[data-tab="saved"]');
+  await wait(15);
+  assert.equal(app.q('#saved-q').value, 'item 1');
+  assert.equal(app.cards().length, 1);
+});
+
+test('the first add to cart keeps the button that shows it, and adds the Edit and Remove links', async t => {
+  const app = await boot(null, { before: onDesktop, bridge: { search: async ({ q }) => results([item(1)], { q }), product: async () => productDto() } });
+  t.after(() => app.dom.window.close());
+  await app.settle();
+  await app.navigate('/search?q=lamp');
+  await app.until(() => app.q('#detail .bullets li'), 'the product');
+  const button = app.q('#detail .add-main');
+  assert.equal(app.q('#detail .mine'), null);
+  button.click();
+  assert.equal(app.q('#detail .add-main'), button, 'not redrawn while its check draws itself');
+  assert.ok(button.classList.contains('done'));
+  assert.equal(app.qa('#detail .mine button').length, 2);
+});
+
+test('a refresh keeps the photo being looked at without fading it again', async t => {
+  const app = await boot({ products: [{ id: 'B000000001', title: 'Item 1', price: 20 }] }, { bridge: { product: async () => productDto({ variants: null }) } });
+  t.after(() => app.dom.window.close());
+  await app.navigate('/product/B000000001');
+  await app.until(() => app.qa('.thumb-btn').length === 3, 'photos');
+  app.click('.thumb-btn[data-index="2"]');
+  await app.openForm('[data-action="edit-product"]');
+  app.fill('[name="note"]', 'A note');
+  app.submit('#import-form');
+  await app.until(() => app.q('.user-note'), 'the note');
+  assert.equal(app.q('.thumb-btn[aria-pressed="true"]').dataset.index, '2');
+  assert.equal(app.qa('.thumb-btn[aria-pressed="true"]').length, 1);
+  assert.match(app.q('#gallery-main img').src, /91BBBBBB22/);
+});
+
+test('in the filter panel, Clear keeps focus inside, and a filter opened in a new tab changes nothing here', async t => {
+  const app = await boot(null, { before: onDesktop, bridge: { search: brandSearch(['Anker', 'Belkin']), product: async ({ asin }) => productDto({ asin, variants: null }) } });
+  t.after(() => app.dom.window.close());
+  await app.settle();
+  await app.navigate('/search?q=lamp&rh=p_123:1');
+  await app.openFilters();
+  const other = app.q('#pop [data-key="p_123:Belkin"]');
+  const event = new app.w.MouseEvent('click', { bubbles: true, cancelable: true, ctrlKey: true });
+  app.w.document.addEventListener('click', e => e.preventDefault(), { once: true }); // jsdom would follow it here
+  other.dispatchEvent(event);
+  assert.equal(other.getAttribute('aria-current'), 'false');
+  app.q('#pop summary[data-key="p_123"]').focus();
+  await app.navigate('/search?q=lamp&rh=p_123:1|2');
+  await app.until(() => app.qa('#pop .filter-option[aria-current="true"]').length === 2, 'both');
+  assert.equal(app.w.document.activeElement, app.q('#pop summary[data-key="p_123"]'), 'a section title keeps focus through new results');
+  app.q('#pop [data-key="clear"]').focus();
+  app.click('#pop [data-key="clear"]');
+  await app.until(() => !app.q('#pop [data-key="clear"]') && app.cards().length, 'unfiltered results');
+  assert.ok(app.q('#pop').contains(app.w.document.activeElement), 'focus stays in the panel');
+});
+
+test('typing a price and keyboard focus on a row both survive new data', async t => {
+  const answer = brandSearch(['Anker']);
+  const price = { title: 'Price', key: 'p_36', multi: false, clear: null, options: [] };
+  const app = await boot(null, { before: onDesktop, bridge: { search: async payload => { await wait(60); const r = await answer(payload); return { ...r, filters: [...r.filters, price] }; }, product: async ({ asin }) => productDto({ asin, variants: null }) } });
+  t.after(() => app.dom.window.close());
+  await app.settle();
+  await app.navigate('/search?q=lamp');
+  await app.openFilters();
+  app.click('#pop [data-key="p_123:Anker"]'); await wait(15);
+  app.fill('#pop [name="min"]', '25');
+  await app.until(() => app.q('.applied'), 'the filtered results');
+  assert.equal(app.q('#pop [name="min"]').value, '25');
+  // Saved: opening a product whose saved price is old redraws its row.
+  const shelf = await boot(saved3(), { before: onDesktop, bridge: { product: async ({ asin }) => productDto({ asin, price: 99, variants: null }) } });
+  t.after(() => shelf.dom.window.close());
+  await shelf.settle();
+  const row = '.product-title[href="#/product/B000000002"]';
+  shelf.q(row).focus();
+  shelf.click(row);
+  await shelf.until(() => /99/.test(shelf.q(row).closest('.product').textContent), 'the new price');
+  assert.equal(shelf.w.document.activeElement, shelf.q(row));
+  // A cart line redrawn with a new title keeps focus on the same button, not the one that takes away.
+  const more = () => shelf.q('.cart-item[data-id="B000000001"] [data-delta="1"]'), before = more();
+  before.focus();
+  const next = shelf.stored();
+  next.products.find(p => p.id === 'B000000001').title = 'Another name';
+  shelf.w.dispatchEvent(new shelf.w.StorageEvent('storage', { key: core.STORAGE_KEY, newValue: JSON.stringify(next) }));
+  assert.notEqual(more(), before, 'redrawn');
+  assert.equal(shelf.w.document.activeElement, more());
+});
+
+test('removing a saved product beside search results leaves focus on the page', async t => {
+  const app = await boot({ products: [{ id: 'B000000001', title: 'Item 1', price: 5 }] }, { before: onDesktop, bridge: { search: async ({ q }) => results([item(1), item(2)], { q }), product: async ({ asin }) => productDto({ asin, variants: null }) } });
+  t.after(() => app.dom.window.close());
+  await app.settle();
+  await app.navigate('/search?q=lamp');
+  await app.until(() => app.q('#detail .bullets li') && app.q('[data-action="delete-product"]'), 'the saved product');
+  app.q('[data-action="delete-product"]').focus();
+  await app.openForm('[data-action="delete-product"]', '[data-action="confirm-delete-product"]');
+  app.q('[data-action="confirm-delete-product"]').focus();
+  app.click('[data-action="confirm-delete-product"]');
+  await wait(15);
+  assert.equal(app.w.document.activeElement, app.q('#mid'));
+});
+
+test('the side panels fold to a rail, stay folded after a reload, and a new search opens the results again', async t => {
+  const bridge = { search: async ({ q }) => results([item(1), item(2)], { q }), product: async ({ asin }) => productDto({ asin, variants: null }) };
+  const app = await boot(saved3(), { before: onDesktop, bridge }); t.after(() => app.dom.window.close());
+  const { w, q } = app, folded = name => w.document.body.classList.contains(name);
+  await app.settle();
+  app.click('.left .fold');
+  assert.ok(folded('fold-left'));
+  assert.equal(w.document.activeElement, q('.left .rail'), 'focus goes to the button that opens it again');
+  app.click('.tray .fold');
+  assert.ok(folded('fold-cart'));
+  assert.equal(q('#rail-count').textContent, q('#cart-count').textContent);
+  const again = await boot(saved3(), { before: win => { onDesktop(win); win.localStorage.setItem('bare-panels-v1', w.localStorage.getItem('bare-panels-v1')); }, bridge });
+  t.after(() => again.dom.window.close());
+  assert.ok(again.w.document.body.classList.contains('fold-left') && again.w.document.body.classList.contains('fold-cart'));
+  app.click('.tray .rail');
+  assert.equal(folded('fold-cart'), false);
+  assert.equal(w.document.activeElement, q('.tray .fold'));
+  await app.settle();
+  await app.navigate('/search?q=lamp');
+  assert.equal(folded('fold-left'), false, 'a new search shows its results');
+  await app.until(() => app.cards().length === 2, 'results');
+  app.click('.left .fold');
+  await app.navigate('/product/B000000002');
+  w.history.back();
+  await app.until(() => w.location.hash === '#/search?q=lamp', 'back');
+  await wait(15);
+  assert.ok(folded('fold-left'), 'going back to the same search leaves it folded');
+  // Reloaded on a product, going back to the search behind it leaves it folded too.
+  const reloaded = await boot(saved3(), { before: win => { onDesktop(win); win.localStorage.setItem('bare-panels-v1', '["fold-left"]'); win.history.replaceState({ behind: '#/search?q=lamp' }, '', '#/product/B000000002'); }, bridge });
+  t.after(() => reloaded.dom.window.close());
+  await reloaded.settle();
+  await reloaded.navigate('/search?q=lamp');
+  assert.ok(reloaded.w.document.body.classList.contains('fold-left'));
+  await reloaded.navigate('/search?q=desk');
+  assert.equal(reloaded.w.document.body.classList.contains('fold-left'), false);
+  // Broken storage never breaks the page.
+  const odd = await boot(null, { before: win => win.localStorage.setItem('bare-panels-v1', '{"a":1}') }); t.after(() => odd.dom.window.close());
+  assert.equal(odd.w.document.body.className.includes('fold'), false);
+});
+
+test('the product fills the window until Escape, "/" or leaving it', async t => {
+  const app = await boot(saved3(), { before: onDesktop, bridge: { product: async ({ asin }) => productDto({ asin }) } }); t.after(() => app.dom.window.close());
+  const { w, q } = app, full = () => w.document.body.classList.contains('full');
+  await app.settle();
+  await app.navigate('/product/B000000001');
+  await app.until(() => q('#detail .bullets li'), 'the product');
+  app.click('.full-toggle');
+  assert.ok(full());
+  assert.equal(w.document.activeElement, q('.full-exit'));
+  await app.navigate('/product/B000000002');
+  assert.ok(full(), 'another option of it stays in full screen');
+  q('#dialog').open = true;
+  app.key('.full-exit', 'Escape');
+  assert.ok(full(), 'Escape closes what is on top first');
+  q('#dialog').open = false;
+  app.key('.full-exit', 'Escape');
+  assert.equal(full(), false);
+  assert.equal(w.document.activeElement, q('.full-toggle'));
+  app.click('.full-toggle');
+  q('.full-exit').dispatchEvent(new w.KeyboardEvent('keydown', { key: '/', ctrlKey: true, bubbles: true, cancelable: true }));
+  assert.ok(full(), 'Ctrl+/ is not ours');
+  app.key('.full-exit', '/');
+  assert.equal(full(), false);
+  assert.equal(w.document.activeElement, q('#search'));
+  app.click('.full-toggle');
+  await app.navigate('/');
+  assert.equal(full(), false, 'a list is never in full screen');
+  assert.equal(JSON.parse(w.localStorage.getItem('bare-panels-v1') ?? '[]').length, 0, 'full screen is not remembered');
+});
+
+test('About this item and Details fold, and stay folded on the next product', async t => {
+  const app = await boot(saved3(), { bridge: { product: async ({ asin }) => productDto({ asin, variants: null }) } }); t.after(() => app.dom.window.close());
+  const { q } = app, about = () => q('[data-fold="about"]'), specs = () => q('[data-fold="specs"]');
+  await app.navigate('/product/B000000001');
+  await app.until(() => q('.bullets li'), 'the product');
+  assert.ok(about().open && specs().open);
+  assert.deepEqual(app.qa('.block h2').map(h => h.textContent), ['About this item', 'Details']);
+  about().open = false;
+  await app.until(() => app.w.localStorage.getItem('bare-panels-v1') === '["fold-about"]', 'remembered');
+  await app.navigate('/product/B000000002');
+  await app.until(() => q('.bullets li'), 'the next one');
+  assert.equal(about().open, false);
+  assert.equal(specs().open, true);
 });

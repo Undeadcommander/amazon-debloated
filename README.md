@@ -13,13 +13,15 @@ No ads. No sponsored clutter. No account. No affiliate tags.
 
 [Get started](#get-started) · [Privacy](#privacy) · [Help](#help)
 
-<img width="880" src="docs/screenshots/search.png" alt="Bare search results for mechanical keyboard, with Amazon's filters on the left and clean product cards with prices, ratings, and Add to cart buttons">
+<img width="880" src="docs/screenshots/search.png" alt="Bare with three panels side by side: search results for mechanical keyboard, the chosen keyboard with its photos, price and options, and the cart">
 
 </div>
 
 ## Why Bare
 
 - **Just the results.** Sponsored listings are hidden, and Amazon's own filters are still there.
+- **Everything in one place.** Results, the product you picked, and your cart sit side by side.
+  On a phone, each gets its own screen.
 - **Calm product pages.** Photos, price, rating, options, highlights, and any coupon. That's it.
 - **Check out on Amazon, like always.** One click moves your whole cart into your Amazon
   cart. You review and pay on Amazon.
@@ -27,8 +29,8 @@ No ads. No sponsored clutter. No account. No affiliate tags.
   what you buy.
 
 <p align="center">
-  <img width="410" src="docs/screenshots/product.png" alt="A Bare product page with a large photo, thumbnails, price, rating, size and pattern options, and Add to cart and Save to list buttons">
-  <img width="410" src="docs/screenshots/cart.png" alt="The Bare cart with three keyboards, quantity controls, a subtotal, and a Continue to Amazon button">
+  <img width="410" src="docs/screenshots/product.png" alt="A Bare product page with a large photo, thumbnails, price, rating, size and pattern options, and Save and Add to cart buttons">
+  <img width="410" src="docs/screenshots/cart.png" alt="The Bare cart with three keyboards, quantity controls, a total, and a Continue to Amazon button">
   <br>
   <sub>A product page, and a cart that goes to Amazon in one click.</sub>
 </p>
@@ -97,7 +99,7 @@ More on the [privacy page](https://bare-shop.pages.dev/privacy.html).
   each item. Amazon shows the current price at checkout, and that's what you pay.
 - **An item won't go to your Amazon cart.** Some items need you to pick an option or a
   seller on Amazon. Use **View on Amazon** for those.
-- **Search isn't working.** Reload Bare. **Diagnostics**, at the bottom of every page,
+- **Search isn't working.** Reload Bare. **Diagnostics**, in the menu at the top right,
   shows whether Bare Bridge is connected.
 - **Something else?** [Let us know](https://github.com/Undeadcommander/amazon-debloated/issues).
 
