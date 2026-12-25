@@ -470,7 +470,7 @@ dialog.viewer[open] { display: flex; flex-direction: column; transform: none; }
 /* ---- The privacy page (privacy.html) ---- .policy shows in the settings window too, so it goes by its own width. */
 html:has(.pol-top) { scroll-padding-top: 88px; }
 .policy, .pol-hero { --green: #145335; --blue: #1c5fb0; --tint: 14%; }
-[data-theme="dark"] :is(.policy, .pol-hero) { --green: #7fd3a2; --blue: #8dbdf8; --tint: 20%; }
+:is([data-theme="dark"], [data-theme="black"]) :is(.policy, .pol-hero) { --green: #7fd3a2; --blue: #8dbdf8; --tint: 20%; }
 .pol-wrap { width: min(1040px, 100%); margin: 0 auto; padding: 0 20px; }
 .pol-top { position: sticky; top: 0; height: 72px; padding: 0; border-bottom: 1px solid var(--line2); background: var(--paper); }
 .pol-top .pol-wrap { display: flex; align-items: center; justify-content: space-between; gap: 12px; }

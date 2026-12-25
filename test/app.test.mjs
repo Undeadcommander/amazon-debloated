@@ -644,7 +644,7 @@ test('Amazon\'s own filters appear beside the results and re-ask Amazon with its
 
   // Sorting keeps the filters; a custom price range adds Amazon's p_36 refinement in cents.
   await app.sortBy('price-asc-rank');
-  await app.until(() => app.w.location.hash === '#/search?q=lamp&sort=price-asc-rank&rh=p_123%3A1', 'sorted with filters');
+  await app.until(() => app.w.location.hash === '#/search?q=lamp&sort=price-asc-rank&rh=p_123%3A1' && app.requests.some(r => r.payload.sort === 'price-asc-rank'), 'sorted with filters');
   await app.openFilters();
   app.q('#price-form [name="min"]').value = '40';
   app.q('#price-form [name="max"]').value = '12.5';
