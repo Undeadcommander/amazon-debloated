@@ -23,11 +23,16 @@ export function createSettings({ el, esc, icon, put, arrive, replaceHash, withDa
 
   async function privacy(id) {
     try {
-      policy ??= win.fetch('./privacy.html').then(response => { if (!response.ok) throw new Error('unavailable'); return response.text(); });
-      const page = new win.DOMParser().parseFromString(await policy, 'text/html'), text = page.querySelector('.prose');
-      for (const heading of text.querySelectorAll('h2')) heading.outerHTML = `<h3>${heading.innerHTML}</h3>`;
-      for (const link of text.querySelectorAll('a')) { link.target = '_blank'; link.rel = 'noopener noreferrer'; }
-      if (id === ticket) put(body, `<p class="muted">${esc(page.querySelector('#updated').textContent)}</p>${text.outerHTML}`);
+      policy ??= win.fetch('./privacy.html').then(async response => {
+        if (!response.ok) throw new Error('unavailable');
+        const page = new win.DOMParser().parseFromString(await response.text(), 'text/html'), text = page.querySelector('.policy');
+        // One level down, h3 first, so its headings sit under the window's title.
+        for (const level of [3, 2]) for (const heading of text.querySelectorAll(`h${level}`)) heading.outerHTML = `<h${level + 1}>${heading.innerHTML}</h${level + 1}>`;
+        for (const link of text.querySelectorAll('a')) { link.target = '_blank'; link.rel = 'noopener noreferrer'; }
+        return `<p class="muted">${esc(page.querySelector('#updated').textContent)}</p>${text.outerHTML}`;
+      });
+      const html = await policy;
+      if (id === ticket) put(body, html);
     } catch {
       policy = null;
       if (id === ticket) put(body, '<p>Couldn’t load the privacy page here. <a class="text-button" href="./privacy.html" target="_blank" rel="noopener">Open it in a new tab</a>.</p>');

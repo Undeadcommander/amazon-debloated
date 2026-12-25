@@ -1,5 +1,5 @@
 /* Bare. Order: colors, base, shared controls, header, panels (left, middle, cart), popovers, dialogs, settings window,
-   photo viewer, plain pages, then the narrower layouts. The app is three panels side by side; at 860px and below each
+   photo viewer, the privacy page, then the narrower layouts. The app is three panels side by side; at 860px and below each
    panel is a screen of its own, picked by body[data-screen]. */
 @font-face { font-family: "Schibsted Grotesk"; src: url("./fonts/schibsted-grotesk.woff2") format("woff2"); font-weight: 400 800; font-display: swap; }
 
@@ -33,9 +33,9 @@
 *, ::before, ::after { box-sizing: border-box; min-width: 0; }
 html { height: 100%; -webkit-text-size-adjust: 100%; }
 body { margin: 0; min-height: 100%; background: var(--bg); color: var(--ink); font: 400 14px/1.45 "Schibsted Grotesk", "Segoe UI", system-ui, sans-serif; -webkit-tap-highlight-color: transparent; }
-h1, h2, h3, p, ul, ol, dl, dd { margin: 0; }
+h1, h2, h3, h4, p, ul, ol, dl, dd { margin: 0; }
 ul, ol { padding: 0; list-style: none; }
-h1, h2, h3 { line-height: 1.2; letter-spacing: -.025em; text-wrap: balance; }
+h1, h2, h3, h4 { line-height: 1.2; letter-spacing: -.025em; text-wrap: balance; }
 a { color: inherit; }
 img { display: block; }
 button, input, textarea { font: inherit; color: inherit; letter-spacing: inherit; }
@@ -450,11 +450,6 @@ dialog.win[open] { display: grid; grid-template-columns: 212px minmax(0, 1fr); }
 .log { width: 100%; border-collapse: collapse; }
 .log th { color: var(--muted); font-weight: 400; }
 .log th, .log td { padding: 5px 24px 5px 0; text-align: left; }
-.prose { display: grid; gap: 24px; overflow-wrap: anywhere; }
-.prose section { display: grid; gap: 10px; }
-.prose h2, .prose h3 { margin: 0; font-size: 18px; }
-.prose ul { display: grid; gap: 6px; padding-left: 20px; list-style: disc; }
-.prose p, .prose li { max-width: 68ch; color: var(--ink2); }
 
 /* ---- The photo viewer: the whole screen ---- */
 dialog.viewer { width: 100%; height: 100dvh; max-height: none; margin: 0; padding: 0; overflow: hidden; border-radius: 0; }
@@ -472,12 +467,81 @@ dialog.viewer[open] { display: flex; flex-direction: column; transform: none; }
 .viewer-thumbs { display: flex; gap: 7px; overflow-x: auto; scrollbar-width: none; }
 .viewer-thumbs .thumb-btn { flex: 0 0 56px; }
 
-/* ---- Plain pages (privacy.html) ---- */
-.page-link { margin-left: auto; font-weight: 600; }
-.page { max-width: 820px; margin: 0 auto 32px; padding: 32px; border-radius: 18px; background: var(--paper); }
-.page h1 { font-size: 34px; letter-spacing: -.04em; }
-.page > .muted { margin: 8px 0 28px; }
-.page .prose p, .page .prose li { font-size: 16px; line-height: 1.55; }
+/* ---- The privacy page (privacy.html) ---- .policy shows in the settings window too, so it goes by its own width. */
+html:has(.pol-top) { scroll-padding-top: 88px; }
+.policy, .pol-hero { --green: #145335; --blue: #1c5fb0; --tint: 14%; }
+[data-theme="dark"] :is(.policy, .pol-hero) { --green: #7fd3a2; --blue: #8dbdf8; --tint: 20%; }
+.pol-wrap { width: min(1040px, 100%); margin: 0 auto; padding: 0 20px; }
+.pol-top { position: sticky; top: 0; height: 72px; padding: 0; border-bottom: 1px solid var(--line2); background: var(--paper); }
+.pol-top .pol-wrap { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.pol-top .button { padding: 0 16px 0 12px; }
+.pol-hero { padding: 56px 0 40px; background: radial-gradient(70% 120% at 15% 0%, color-mix(in srgb, var(--green) 14%, transparent), transparent 65%), radial-gradient(50% 100% at 95% 10%, color-mix(in srgb, var(--accent) 16%, transparent), transparent 60%); }
+.pol-eyebrow { color: var(--green); font-size: 16px; font-weight: 700; }
+.pol-hero h1 { margin: 8px 0 12px; font-size: clamp(32px, 4.5vw, 46px); font-weight: 750; }
+.pol-lede { max-width: 60ch; color: var(--ink2); font-size: 18px; line-height: 1.55; }
+.pol-hero .muted { margin-top: 16px; color: var(--ink2); }
+.pol-foot { padding: 24px 0 40px; border-top: 1px solid var(--line2); }
+main .policy { padding: 8px 0 64px; }
+.policy { container-type: inline-size; display: grid; gap: 44px; font-size: 15px; line-height: 1.55; overflow-wrap: anywhere; }
+.policy p { max-width: none; }
+.policy section > :is(h2, h3) { margin: 0 0 16px; font-size: 21px; letter-spacing: -.025em; }
+.pol-card, .pol-tile { border: 1px solid var(--line2); border-radius: 14px; background: var(--paper); }
+.pol-card { padding: 24px; color: var(--ink2); }
+.pol-card strong { color: var(--ink); }
+.policy .green { --hue: var(--green); } .policy .warm { --hue: var(--accent); } .policy .blue { --hue: var(--blue); } .policy .red { --hue: var(--danger); }
+.pol-icon, .pol-mark { display: grid; place-items: center; flex: none; width: 44px; height: 44px; border-radius: 12px; background: color-mix(in srgb, var(--hue) var(--tint), var(--paper)); color: var(--hue); }
+.pol-icon .icon { width: 22px; height: 22px; }
+.pol-mark { width: 24px; height: 24px; border-radius: 50%; }
+.pol-mark .icon { width: 14px; height: 14px; stroke-width: 3; }
+.pol-glance { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; }
+.pol-tile { display: flex; flex-direction: column; gap: 4px; padding: 20px; }
+.pol-tile .pol-icon { margin-bottom: 10px; }
+.pol-tile strong { font-size: 16px; }
+.pol-tile > :last-child, .pol-steps div span, .pol-card header p { color: var(--muted); font-size: 14px; line-height: 1.5; }
+.pol-compare { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
+.pol-compare .pol-card { display: flex; flex-direction: column; }
+.pol-card header { display: flex; align-items: center; gap: 14px; margin-bottom: 16px; }
+.policy .pol-card :is(h3, h4) { margin: 0; color: var(--ink); font-size: 18px; }
+.pol-list { display: grid; gap: 10px; margin-top: 8px; }
+.pol-list li { position: relative; padding-left: 22px; }
+.pol-list li::before { content: ""; position: absolute; top: .55em; left: 4px; width: 7px; height: 7px; border-radius: 50%; background: var(--hue, var(--green)); }
+.pol-note { display: flex; align-items: flex-start; gap: 10px; margin-top: 18px; padding: 12px 14px; border-radius: 10px; background: var(--soft); font-size: 14px; line-height: 1.5; }
+.pol-note .icon { width: 16px; height: 16px; margin-top: 3px; color: var(--muted); }
+.pol-compare .pol-note { margin-top: auto; }
+.pol-compare .pol-list { margin-bottom: 18px; }
+.pol-shares { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px 28px; }
+.policy .pol-shares :is(h3, h4) { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; font-size: 16px; }
+.pol-shares .pol-note { grid-column: 1 / -1; margin: 0; }
+.pol-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.pol-chips li { padding: 5px 12px; border: 1px solid var(--line2); border-radius: 999px; background: var(--soft); color: var(--ink); font-size: 14px; font-weight: 550; }
+.pol-chips.never li { border-style: dashed; background: none; color: var(--muted); }
+.pol-steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; }
+.pol-steps li { display: flex; align-items: flex-start; gap: 12px; }
+.pol-steps div { display: grid; }
+.pol-num { display: grid; place-items: center; flex: none; width: 32px; height: 32px; border-radius: 50%; background: var(--green); color: var(--paper); font-weight: 700; }
+.pol-more { padding: 4px 24px; }
+.pol-more details + details { border-top: 1px solid var(--line); }
+.pol-more summary { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 0; color: var(--ink); font-size: 16px; font-weight: 650; list-style: none; cursor: pointer; }
+.policy .pol-more summary :is(h3, h4) { margin: 0; font-size: 16px; font-weight: 650; letter-spacing: -.01em; }
+.pol-more summary::-webkit-details-marker { display: none; }
+.pol-more summary .icon { color: var(--muted); transition: transform .2s var(--ease); }
+.pol-more [open] summary .icon { transform: rotate(180deg); }
+.pol-more details > div { display: grid; gap: 12px; padding-bottom: 20px; }
+.pol-more :is(p, li) { max-width: 76ch; }
+@container (max-width: 860px) {
+  .pol-glance { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .pol-compare, .pol-shares { grid-template-columns: minmax(0, 1fr); }
+}
+@container (max-width: 600px) {
+  .pol-steps { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  .pol-card { padding: 20px; }
+  .pol-more { padding: 4px 20px; }
+}
+@container (max-width: 380px) {
+  .pol-glance { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .pol-tile { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 14px; padding: 16px; }
+  .pol-tile .pol-icon { grid-row: span 2; margin: 0; }
+}
 
 /* ---- Narrower windows ---- */
 @media (max-width: 1400px) {
@@ -651,7 +715,8 @@ dialog.viewer[open] { display: flex; flex-direction: column; transform: none; }
   .win-head { height: 60px; padding: 0 10px 0 18px; }
   .win-body { padding: 0 max(8px, 18px - var(--sb, 0px)) 22px 18px; }
   .viewer-thumbs { flex: 1; }
-  .page { margin: 0; padding: 24px 18px; border-radius: 18px 18px 0 0; }
+  .pol-top { height: 64px; padding: 0; }
+  .pol-hero { padding: 36px 0 28px; }
 }
 @media (min-width: 620px) and (max-width: 860px) {
   .rows { display: grid; grid-template-columns: 1fr 1fr; align-content: start; }
@@ -673,4 +738,4 @@ dialog.viewer[open] { display: flex; flex-direction: column; transform: none; }
   *, ::before, ::after, ::backdrop, ::details-content { transition: none !important; animation: none !important; }
   ::view-transition-old(root), ::view-transition-new(root) { animation: none !important; }
 }
-@media (forced-colors: active) { .button, .pill, .sq, .field, .pane, .pop, dialog { border: 1px solid; } .seg a[aria-current], .win nav a[aria-current], .product:has(.product-title[aria-current]) { outline: 2px solid; } }
+@media (forced-colors: active) { .button, .pill, .sq, .field, .pane, .pop, dialog { border: 1px solid; } .seg a[aria-current], .win nav a[aria-current], .product:has(.product-title[aria-current]) { outline: 2px solid; } .pol-list li::before { forced-color-adjust: none; background: CanvasText; } }

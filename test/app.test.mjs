@@ -1221,12 +1221,15 @@ test('a real change from another tab never closes a form the user is typing in',
 
 test('Content-Security-Policy is declared and the app never emits inline styles or handlers', async t => {
   const html = await readFile(new URL('../public/index.html', import.meta.url), 'utf8');
+  const privacy = await readFile(new URL('../public/privacy.html', import.meta.url), 'utf8');
   assert.match(html, /<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: https:\/\/m\.media-amazon\.com https:\/\/images-na\.ssl-images-amazon\.com https:\/\/lh3\.googleusercontent\.com; connect-src 'self'; font-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'self'">/);
   assert.match(html, /<meta name="referrer" content="no-referrer">/);
   assert.match(html, /<meta name="darkreader-lock">/);
   assert.doesNotMatch(html, /\sstyle=|\son[a-z]+=/);
+  assert.doesNotMatch(privacy, /\sstyle=|\son[a-z]+=/);
   const app = await boot({ products: [{ id: 'B000000001', title: 'Saved', image: IMG }], cart: [{ id: 'B000000001', quantity: 1 }] }, {
     bridge: { search: async () => results([item(1, { badge: 'Best Seller', rating: 4, reviews: 5, listPrice: 40, price: 20 }), item(2, { sponsored: true })], { hasNext: true }), product: async () => productDto(), suggest: async () => ({ suggestions: ['one', 'two'] }) },
+    fetch: async url => String(url).endsWith('privacy.html') ? new Response(privacy) : new Response('', { status: 404 }),
   });
   t.after(() => app.dom.window.close());
   const audit = label => {
@@ -1241,7 +1244,7 @@ test('Content-Security-Policy is declared and the app never emits inline styles 
     await wait(60);
     audit(hash);
   }
-  for (const path of ['/settings', '/how', '/diagnostics']) {
+  for (const path of ['/settings', '/how', '/privacy', '/diagnostics']) {
     await app.navigate(path);
     await app.until(() => app.q('#window').open && app.q('#window-body').textContent.length > 100, path);
     audit(path);
@@ -2662,10 +2665,11 @@ test('the settings window opens over what was on screen, shares one step between
   assert.equal(w.document.title, 'Your data — Bare');
   assert.equal(q('#detail h1').textContent, 'Lamp', 'the product is still behind it');
   app.click('#window nav a[href="#/privacy"]');
-  await app.until(() => /Last updated/.test(q('#window-body').textContent), 'the privacy text');
+  await app.until(() => q('#window-body .policy') && /Last updated/.test(q('#window-body').textContent), 'the privacy text');
   assert.equal(q('#window-title').textContent, 'Privacy');
-  assert.match(q('#window-body').textContent, /What Bare stores|end-to-end/i);
+  assert.match(q('#window-body').textContent, /end-to-end/i);
   assert.equal(q('#window-body h2'), null, 'its headings sit under the window’s title');
+  assert.ok(app.qa('#window-body h4').length >= 10, 'subheadings and detail topics demote to h4');
   assert.ok(app.qa('#window-body a').every(a => a.target === '_blank'), 'links open beside Bare');
   app.click('#window nav a[href="#/how"]');
   await app.until(() => q('#window-body .steps'), 'How it works');
