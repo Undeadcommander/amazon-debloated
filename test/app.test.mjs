@@ -2702,6 +2702,139 @@ test('the last one of a product leaves the cart with an Undo that puts it back i
   assert.equal(app.w.document.activeElement.getAttribute('aria-label'), 'Increase quantity of Item 1', 'focus goes to the line that came back');
 });
 
+const bin = id => `#rows [data-action="remove-saved"][data-id="${id}"]`;
+test('a saved row can be removed from All, with an Undo that puts it back in its lists and the cart', async t => {
+  const start = { ...saved3(), lists: [{ id: 'saved', name: 'Saved for later', items: ['B000000003', 'B000000001'] }, { id: 'desk', name: 'Desk', items: ['B000000001', 'B000000002'] }] };
+  const app = await boot(start); t.after(() => app.dom.window.close());
+  const before = app.stored() ?? start, ids = () => app.qa('#rows .add-cart').map(b => b.dataset.id);
+  assert.equal(app.q(bin('B000000002')).getAttribute('aria-label'), 'Remove <b>Item 2</b> from saved');
+  app.click(bin('B000000001'));
+  await app.until(() => ids().length === 2, 'the row to go');
+  assert.equal(app.q('#dialog').open, false, 'no question first');
+  assert.deepEqual(app.stored().products.map(p => p.id), ['B000000002', 'B000000003']);
+  assert.deepEqual(app.stored().lists.map(l => l.items), [['B000000003'], ['B000000002']]);
+  assert.deepEqual(app.stored().cart.map(c => c.id), ['B000000002']);
+  assert.equal(app.w.document.activeElement, app.q(bin('B000000002')), 'focus moves to the next row');
+  assert.match(app.q('#toast').textContent, /Removed from saved and your cart\.Undo/);
+  app.click('#toast [data-action="undo"]');
+  assert.deepEqual(ids(), ['B000000001', 'B000000002', 'B000000003']);
+  assert.deepEqual(app.stored().products.map(p => p.id), before.products.map(p => p.id));
+  assert.deepEqual(app.stored().lists.map(l => l.items), before.lists.map(l => l.items));
+  assert.deepEqual(app.stored().cart, before.cart);
+  assert.equal(app.w.document.activeElement, app.q(bin('B000000001')), 'focus goes to the row that came back');
+});
+
+test('in a list, the same button only takes the product off that list', async t => {
+  const app = await boot({ ...saved3(), lists: [{ id: 'desk', name: 'Desk', items: ['B000000001', 'B000000002'] }] }); t.after(() => app.dom.window.close());
+  await app.navigate('/lists/desk');
+  assert.equal(app.q(bin('B000000002')).getAttribute('aria-label'), 'Remove <b>Item 2</b> from Desk');
+  app.click(bin('B000000002'));
+  await app.until(() => app.cards().length === 1, 'the row to go');
+  assert.deepEqual(app.stored().lists[0].items, ['B000000001']);
+  assert.equal(app.stored().products.length, 3, 'still saved');
+  assert.equal(app.stored().cart.length, 2, 'still in the cart');
+  assert.equal(app.w.document.activeElement, app.q(bin('B000000001')), 'focus moves to the row before it');
+  assert.match(app.q('#toast').textContent, /Removed from Desk\.Undo/);
+  await app.navigate('/'); // Undo works from elsewhere too
+  app.click('#toast [data-action="undo"]');
+  assert.deepEqual(app.stored().lists[0].items, ['B000000001', 'B000000002']);
+});
+
+test('side by side, removing the open product shows the one beside it, and results have no remove button', async t => {
+  const bridge = { search: async ({ q }) => results([item(1), item(2)], { q }), product: async ({ asin }) => productDto({ asin, title: `Full ${asin}`, variants: null }) };
+  const app = await boot(saved3(), { before: onDesktop, bridge }); t.after(() => app.dom.window.close());
+  const shows = id => () => app.q('#detail h1')?.textContent === `Full ${id}`;
+  await app.until(shows('B000000001'), 'the first product');
+  app.click(bin('B000000001'));
+  await app.until(shows('B000000002'), 'the next product');
+  await app.navigate('/product/B000000003'); // chosen, so it is in the address
+  await app.until(shows('B000000003'), 'the chosen product');
+  app.click(bin('B000000003'));
+  await app.until(() => app.w.location.hash === '#/product/B000000002' && shows('B000000002')(), 'the row beside it');
+  assert.equal(app.w.document.activeElement, app.q(bin('B000000002')));
+  app.click(bin('B000000002'));
+  await app.until(() => !app.cards().length, 'an empty list');
+  assert.equal(app.stored().products.length, 0);
+  assert.equal(app.w.document.activeElement, app.q('#left'));
+  app.click('#toast [data-action="undo"]');
+  await app.until(shows('B000000001'), 'the first product again');
+  assert.equal(app.cards().length, 3, 'all three removals were undone');
+  await app.navigate('/search?q=lamp');
+  await app.until(() => app.cards().length === 2, 'results');
+  assert.equal(app.q('[data-action="remove-saved"]'), null);
+});
+
+test('removing several saved rows: a double-click counts once, and one Undo brings them all back', async t => {
+  const app = await boot(saved3()); t.after(() => app.dom.window.close());
+  const start = saved3(), ids = () => app.stored().products.map(p => p.id);
+  const press = (id, detail) => app.q(bin(id)).dispatchEvent(new app.w.MouseEvent('click', { bubbles: true, cancelable: true, detail }));
+  press('B000000001', 1); press('B000000002', 1); // both before forms.js has loaded
+  await app.until(() => ids().length === 1, 'both to go');
+  press('B000000003', 2); // the second click of a double-click, on the row that moved up
+  await wait(15);
+  assert.deepEqual(ids(), ['B000000003']);
+  assert.match(app.q('#toast').textContent, /Removed 2 products\.Undo/);
+  app.click('#toast [data-action="undo"]');
+  assert.deepEqual(ids(), start.products.map(p => p.id));
+  assert.deepEqual(app.stored().cart, start.cart);
+  assert.deepEqual(app.stored().lists[0].items, start.lists[0].items);
+  press('B000000003', 1); // a new removal starts over
+  await app.until(() => ids().length === 2, 'one to go');
+  assert.match(app.q('#toast').textContent, /Removed from saved\.Undo/);
+});
+
+test('a removal can be undone when device storage is unavailable', async t => {
+  const app = await boot(saved3()); t.after(() => app.dom.window.close());
+  app.w.Storage.prototype.setItem = () => { throw new Error('full'); };
+  app.click(bin('B000000001'));
+  await app.until(() => app.cards().length === 2, 'the row to go');
+  assert.match(app.q('#toast').textContent, /Device storage is unavailable.*Undo/);
+  app.click('#toast [data-action="undo"]');
+  assert.equal(app.cards().length, 3);
+});
+
+test('side by side, removing the open row in the middle of the list shows the one after it', async t => {
+  const products = [1, 2, 3, 4].map(n => ({ id: `B00000000${n}`, title: `Item ${n}`, price: n }));
+  const app = await boot({ products, lists: [{ id: 'desk', name: 'Desk', items: products.map(p => p.id) }] }, { before: onDesktop, bridge: { product: async ({ asin }) => productDto({ asin, title: `Full ${asin}`, variants: null }) } });
+  t.after(() => app.dom.window.close());
+  const shows = id => () => app.q('#detail h1')?.textContent === `Full ${id}`;
+  await app.navigate('/product/B000000002');
+  await app.until(shows('B000000002'), 'the second product');
+  app.click(bin('B000000002'));
+  await app.until(shows('B000000003'), 'the one after it');
+  await app.navigate('/lists/desk'); // no product in the address: the first one shows
+  await app.until(shows('B000000001'), 'the first product of the list');
+  app.click(bin('B000000001'));
+  await app.until(shows('B000000003'), 'the next in the list');
+  const marked = () => app.qa('#rows [aria-current]').map(a => a.hash);
+  assert.deepEqual(marked(), ['#/product/B000000003'], 'its row is marked as open');
+  app.click(bin('B000000003'));
+  app.click(bin('B000000004'));
+  await app.until(() => !app.cards().length, 'an empty list');
+  assert.match(app.q('#rows').textContent, /Good things go here/);
+  app.click('#toast [data-action="undo"]');
+  await app.until(() => app.cards().length === 4, 'all four again');
+  assert.deepEqual(marked().map(hash => `Full ${hash.slice(10)}`), [app.q('#detail h1').textContent], 'the open product is the one marked');
+});
+
+test('a removal asked for twice counts once, and Undo restores the cart of a product saved again meanwhile', async t => {
+  const app = await boot({ ...saved3(), lists: [{ id: 'desk', name: 'Desk', items: ['B000000001', 'B000000002'] }] }); t.after(() => app.dom.window.close());
+  await app.navigate('/lists/desk');
+  app.click(bin('B000000001')); app.click(bin('B000000001')); // Enter twice, before forms.js has loaded
+  await app.until(() => app.cards().length === 1, 'the row to go');
+  assert.match(app.q('#toast').textContent, /Removed from Desk\.Undo/);
+  await app.navigate('/');
+  app.click(bin('B000000002'));
+  await app.until(() => app.cards().length === 2, 'the row to go');
+  await app.navigate('/product/B000000002');
+  app.click('#detail [data-action="save"]');
+  app.click('.list-choice[data-list="desk"]');
+  assert.deepEqual(app.stored().cart.map(c => c.id), ['B000000001']);
+  app.click('#toast [data-action="undo"]');
+  assert.deepEqual(app.stored().cart, saved3().cart);
+  assert.deepEqual(app.stored().products.filter(p => p.id === 'B000000002').length, 1);
+});
+
 test('the total says when an item has no saved price', async t => {
   const app = await boot({ products: [{ id: 'B000000001', title: 'Priced', price: 10 }, { id: 'B000000002', title: 'Not priced' }], cart: [{ id: 'B000000001', quantity: 2 }, { id: 'B000000002', quantity: 1 }] });
   t.after(() => app.dom.window.close());

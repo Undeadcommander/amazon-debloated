@@ -1,4 +1,4 @@
-import { STORAGE_KEY, MAX_ITEMS, MAX_QUANTITY, MAX_PRODUCTS, emptyState, normalizeState, isAsin, amazonProductUrl, amazonSearchUrl, cartSummary, filterProducts, imageUrl, snapshot, shell, cleanSearch, cleanProduct, cleanSuggestions, createCache, parseRoute, searchParams, searchHash, SORTS } from './core.js';
+import { STORAGE_KEY, MAX_ITEMS, MAX_QUANTITY, MAX_PRODUCTS, emptyState, normalizeState, isAsin, amazonProductUrl, amazonSearchUrl, cartSummary, filterProducts, imageUrl, snapshot, freshen, shell, splitBullet, cleanSearch, cleanProduct, cleanSuggestions, createCache, parseRoute, searchParams, searchHash, SORTS } from './core.js';
 import { roll, reflow, reveal, keepPhotos, leave, arrive, tick, bump } from './motion.js';
 import { createBridge } from './bridge.js';
 import { createStore, FRESH_MS } from './cache.js';
@@ -103,9 +103,8 @@ const fail = code => Object.assign(new Error(code), { code });
 
 const route = () => parseRoute(location.hash);
 const savedProduct = id => state.products.find(p => p.id === id);
-const productById = savedProduct;
 const saved = id => state.lists.some(l => l.items.includes(id));
-const currentList = () => state.lists.find(l => leftRoute().path === `/lists/${l.id}`);
+const currentList = () => { const { path } = leftRoute(); return state.lists.find(l => path === `/lists/${l.id}`); };
 const inCart = id => state.cart.find(c => c.id === id)?.quantity ?? 0;
 /** Anything we know about an ASIN: saved snapshot, visible search card, or cached product. */
 const lookup = id => {
@@ -165,10 +164,10 @@ function ratingHtml(p, words = '') {
   return `<span class="rating" role="img" aria-label="${p.rating} out of 5 stars${p.reviews ? `, ${p.reviews} reviews` : ''}">${icon('star')}<b>${p.rating.toFixed(1)}</b>${p.reviews ? `<span>${compact.format(p.reviews)}${words}</span>` : ''}</span>`;
 }
 
-/** One product in the left panel. The title's link covers the whole row; the cart button sits above it. */
-function row(p, i = 9) { // the first rows load their photos at once
+/** One product in the left panel. The title's link covers the whole row; the buttons sit above it. */
+function row(p, i, from) { // the first rows load their photos at once; `from`: what a saved one can be removed from
   const image = p.image ?? p.images?.[0] ?? null;
-  return `<article class="product"><span class="${artClass(image)}">${thumb(image, 'card', i < 8)}</span><div class="product-text"><a class="product-title" href="#/product/${p.id}" title="${esc(p.title)}">${esc(p.title)}</a><p class="product-meta"><b class="price">${priceText(p)}</b>${ratingHtml(p)}${p.sponsored ? '<span class="ad">Sponsored</span>' : ''}</p></div><button class="add-cart plus" data-action="add-cart" data-id="${p.id}" data-name="${esc(p.title)}" aria-label="Add ${esc(p.title)} to cart">${icon('plus')}<span></span></button></article>`;
+  return `<article class="product"><span class="${artClass(image)}">${thumb(image, 'card', i < 8)}</span><div class="product-text"><a class="product-title" href="#/product/${p.id}" title="${esc(p.title)}">${esc(p.title)}</a><p class="product-meta"><b class="price">${priceText(p)}</b>${ratingHtml(p)}${p.sponsored ? '<span class="ad">Sponsored</span>' : ''}${from ? `<button class="sq drop" data-action="remove-saved" data-id="${p.id}" aria-label="Remove ${esc(p.title)} from ${esc(from)}" title="Remove">${icon('bin')}</button>` : ''}</p></div><button class="add-cart plus" data-action="add-cart" data-id="${p.id}" data-name="${esc(p.title)}" aria-label="Add ${esc(p.title)} to cart">${icon('plus')}<span></span></button></article>`;
 }
 
 /** Shows how many of each row's product are in the cart, and which row is open in the middle. */
@@ -243,18 +242,17 @@ function renderLeft(again, visit) {
   renderSaved();
 }
 
-function savedItems() {
-  const list = currentList();
-  return list ? list.items.map(productById).filter(Boolean) : state.products;
-}
-function renderSaved() {
-  const all = savedItems(), q = leftRoute().params.get('q') || '';
-  const items = filterProducts(all, { query: q });
+/** `gone`: the row of a product just removed. Taking only it out beats redrawing a long list. */
+function renderSaved(gone) {
+  const { path, params } = leftRoute(), list = currentList(), q = params.get('q') || '';
+  if (path === '/search') return;
+  const all = list ? list.items.map(savedProduct).filter(Boolean) : state.products, items = filterProducts(all, { query: q });
   $('#saved-search').hidden = !all.length;
-  put(rows, items.length ? items.map(row).join('')
+  const html = items.length ? items.map((p, i) => row(p, i, list?.name ?? 'saved')).join('')
     : all.length ? message('Nothing saved matches that.', 'Try another word, or look for it on Amazon.', external(amazonSearchUrl(q), 'Search on Amazon'))
     : state.products.length ? message('Good things go here.', 'Use the bookmark on any product to save it to this list.')
-    : `<p class="hint-line wide-only">Products you save show up here.</p>${startMessage('narrow-only')}`);
+    : `<p class="hint-line wide-only">Products you save show up here.</p>${startMessage('narrow-only')}`;
+  if (gone && items[0] && items.length === rows.childElementCount - 1) { gone.remove(); shown.set(rows, html); } else put(rows, html);
   markRows();
 }
 const startMessage = cls => bridgeState === 'no'
@@ -356,7 +354,7 @@ function paintResults(result, params) {
   const items = result.items.filter(i => showSponsored || !i.sponsored);
   const link = p => esc(searchHash(q, p, sort, rh));
   searchTools(params, extras?.count(lastResults, params), Boolean(extras));
-  put(rows, `${extras?.notice(result, params) ?? ''}${extras?.chips(result, params) ?? ''}${items.length ? items.map(row).join('') : extras?.nothing(params) ?? message('Nothing to show here.', 'Try different words, or open this search on Amazon.', external(amazonSearchUrl(q, rh), 'Open on Amazon'))}
+  put(rows, `${extras?.notice(result, params) ?? ''}${extras?.chips(result, params) ?? ''}${items.length ? items.map((p, i) => row(p, i)).join('') : extras?.nothing(params) ?? message('Nothing to show here.', 'Try different words, or open this search on Amazon.', external(amazonSearchUrl(q, rh), 'Open on Amazon'))}
     ${page > 1 || result.hasNext ? `<nav class="pager" aria-label="Pages">${page > 1 ? `<a class="button secondary" href="${link(page - 1)}" rel="prev">Previous</a>` : '<span></span>'}<span class="muted">Page ${page}</span>${result.hasNext && page < 20 ? `<a class="button secondary" href="${link(page + 1)}" rel="next">Next</a>` : '<span></span>'}</nav>` : ''}`);
   setLeftStatus(`${items.length} ${items.length === 1 ? 'result' : 'results'}, page ${page}`);
   if (pop?.name === 'filters' && panelFor !== result) extras.redraw(popEl, filterPanel());
@@ -444,7 +442,7 @@ function variantsHtml(p) {
 
 const saveButton = p => `<button class="sq save${saved(p.id) ? ' saved' : ''}" data-action="save" data-id="${p.id}" aria-haspopup="dialog" aria-expanded="false" aria-label="Save to a list">${icon('bookmark')}</button>`;
 const addButton = (p, label) => `<button class="button accent add-main" data-action="add-cart" data-id="${p.id}"><span>${label}</span><span class="tick" aria-hidden="true">${icon('check')}Added</span></button>`;
-const splitBullet = text => { const m = /^\s*[【[]?([^:：】\]–—]{3,60}?)\s*(?:[】\]]\s*[:：–—-]?|[:：]|\s[–—-]\s)\s*(\S.*)$/s.exec(text); return m ? `<strong>${esc(m[1])}.</strong> ${esc(m[2])}` : esc(text); };
+const bulletHtml = text => { const m = splitBullet(text); return m ? `<strong>${esc(m[1])}.</strong> ${esc(m[2])}` : esc(text); };
 
 const block = (name, title, html) => `<details class="block" data-fold="${name}"${document.body.classList.contains(`fold-${name}`) ? '' : ' open'}><summary data-action="fold-${name}"><h2>${title}</h2>${icon('down')}</summary>${html}</details>`; // panels.js remembers which are folded
 const mineLinks = id => `<p class="mine"><button class="text-button" data-action="edit-product" data-id="${id}">Edit details</button><button class="text-button" data-action="delete-product" data-id="${id}">Remove from saved</button></p>`;
@@ -466,7 +464,7 @@ function productHtml(p, status, photo) {
   ${mine?.note ? `<p class="note user-note"><strong>Your note</strong>${esc(mine.note)}</p>` : ''}
   <p class="seller">${seller} ${external(openUrl, 'View on Amazon', 'text-button')}</p>
   ${mine ? mineLinks(p.id) : ''}</div></section>
-  <section class="detail-more">${p.bullets.length ? block('about', 'About this item', `<ul class="bullets">${p.bullets.map(b => `<li>${splitBullet(b)}</li>`).join('')}</ul>`) : status?.loading ? block('about', 'About this item', '<div class="bullets waiting" aria-hidden="true"><p></p><p></p><p></p><p></p></div>') : ''}
+  <section class="detail-more">${p.bullets.length ? block('about', 'About this item', `<ul class="bullets">${p.bullets.map(b => `<li>${bulletHtml(b)}</li>`).join('')}</ul>`) : status?.loading ? block('about', 'About this item', '<div class="bullets waiting" aria-hidden="true"><p></p><p></p><p></p><p></p></div>') : ''}
   ${block('specs', 'Details', `<dl class="specs">${facts.map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl>`)}</section>`;
 }
 
@@ -538,11 +536,11 @@ const preload = () => preloadLoad ??= import('./preload.js').then(m => m.createP
 function refreshSaved(product) {
   const mine = savedProduct(product.id);
   if (!mine) return;
-  const next = { ...mine, price: product.price ?? mine.price, image: product.images[0] ?? mine.image, brand: product.brand ?? mine.brand, title: mine.title === `Amazon product ${mine.id}` ? snapshot(product).title : mine.title };
+  const next = freshen(mine, product);
   if (JSON.stringify(next) === JSON.stringify(mine)) return;
   Object.assign(mine, next);
   persist();
-  if (leftRoute().path !== '/search') renderSaved();
+  renderSaved();
 }
 
 // ---- Middle panel: the product in the address, or on wide screens the first one of a list just opened ----
@@ -556,7 +554,7 @@ function midWant() {
   const ids = [...rows.querySelectorAll('.add-cart')].map(b => b.dataset.id);
   const now = midAsin();
   if (now && !fresh && (ids.includes(now) || path === '/cart')) return midKey;
-  if (ids.length) return `asin:${ids[0]}`;
+  if (ids.length) return `asin:${ids.find(id => !fresh && id === document.activeElement?.dataset.id) ?? ids[0]}`; // the row next to one just removed has focus
   if (now && !fresh && (savedProduct(now) || leftRoute().path === '/search')) return midKey; // a filter hid it, nothing more
   return leftRoute().path !== '/search' && !state.products.length ? `start:${bridgeState}` : 'quiet';
 }
@@ -569,6 +567,7 @@ function renderMid(again = false, visit = false) {
   const moved = want !== midKey;
   const inPlace = variants?.arrived(want.replace('asin:', '#/product/')); // a tile was chosen: stay where you are
   midKey = want;
+  if (moved) markRows();
   clearTimeout(syncTimer);
   if (moved && pop?.name === 'save') closePop();
   if (moved && !inPlace) mid.scrollTop = detail.scrollTop = 0;
@@ -586,7 +585,7 @@ function renderMid(again = false, visit = false) {
 }
 
 // ---- Cart ----
-const cartLines = () => state.cart.filter(c => productById(c.id));
+const cartLines = () => state.cart.filter(c => savedProduct(c.id));
 let cartPainted = false; // the first paint doesn't move
 
 function lineHtml(p) {
@@ -606,7 +605,7 @@ function paintCart() {
   const list = $('#cart-list'), lines = cartLines(), summary = cartSummary(lines, state.products), wanted = new Set(lines.map(l => l.id));
   const items = [...list.querySelectorAll('.cart-item:not([data-leaving])')].filter(el => wanted.has(el.dataset.id) || leave(el));
   lines.forEach(({ id, quantity }, i) => {
-    const p = productById(id), at = items.findIndex(el => el.dataset.id === id), isNew = at < 0;
+    const p = savedProduct(id), at = items.findIndex(el => el.dataset.id === id), isNew = at < 0;
     const el = isNew ? Object.assign(document.createElement('article'), { className: 'cart-item' }) : items.splice(at, 1)[0];
     if (at !== i) list.insertBefore(el, items[i] ?? null);
     items.splice(i, 0, el);
@@ -689,7 +688,7 @@ function withData(run) {
   if (dataTools) return run(dataTools); // synchronous once loaded, so clicks keep their user activation
   dataLoad ??= import('./data.js').then(m => dataTools = m.createDataTools({
     get state() { return state; }, set state(next) { state = next; storageProblem = false; renderCart(); changed(); }, get storageProblem() { return storageProblem; },
-    render, put, toast, openDialog, dialog, menu, route, replaceHash, clearCache, startOver, productById, esc, icon, box, thumb, priceText, artClass,
+    render, put, toast, openDialog, dialog, menu, route, replaceHash, clearCache, startOver, productById: savedProduct, esc, icon, box, thumb, priceText, artClass,
   }), () => { dataLoad = null; toast(LOAD_FAILED); });
   return dataLoad.then(tools => tools && run(tools));
 }
@@ -703,17 +702,15 @@ function withSettings(run) {
 }
 
 // The product and list name forms live in forms.js.
-let forms, formSeq = 0;
+let forms, formsLoad, formSeq = 0;
+const loadForms = () => formsLoad ??= import('./forms.js').then(m => forms = m.createForms({
+  get state() { return state; }, get storageProblem() { return storageProblem; }, get undo() { return undo; }, get leftHash() { return leftHash; },
+  savedProduct, lookup, ensureSaved, persist, openDialog, dialog, render, route, isList, renderSaved, renderMid, left, rows, mid, toast, esc, icon, location,
+}), () => { formsLoad = null; toast(LOAD_FAILED); });
 function withForm(run) {
   if (forms) return run(forms);
   const hash = location.hash, dseq = dialogSeq, fseq = ++formSeq;
-  void import('./forms.js').then(m => {
-    forms ??= m.createForms({
-      get state() { return state; }, get storageProblem() { return storageProblem; },
-      savedProduct, lookup, ensureSaved, removed, persist, openDialog, dialog, render, route, toast, esc, icon, location,
-    });
-    if (hash === location.hash && dseq === dialogSeq && fseq === formSeq) run(forms);
-  }, () => toast(LOAD_FAILED));
+  void loadForms().then(f => { if (f && hash === location.hash && dseq === dialogSeq && fseq === formSeq) run(f); });
 }
 
 async function clearCache() {
@@ -879,13 +876,9 @@ function ensureSaved(id) {
   state.products.unshift(snapshot(p));
   return true;
 }
-/** After the open product was removed from the saved ones. */
-function removed() {
-  if (!isList(route().path) && leftRoute().path !== '/search') { fresh = true; location.hash = leftHash; } else { render(); mid.focus({ preventScroll: true }); }
-}
 /** After `id` was saved: Saved shows it, and its page gains the Edit and Remove links without being redrawn. */
 function savedChanged(id) {
-  if (leftRoute().path !== '/search') renderSaved();
+  renderSaved();
   if (midAsin() !== id || detail.querySelector('.mine')) return;
   detail.querySelector('.detail-info').insertAdjacentHTML('beforeend', mineLinks(id));
   midMine = mineShown(id);
@@ -897,7 +890,6 @@ const ACTIONS = {
   'close-dialog': () => dialog.close(),
   'close-window': () => windowEl.close(),
   'close-pop': () => closePop(true),
-  import: () => withForm(f => f.product()),
   setup: () => showSetup(),
   retry: () => render({ again: true, focus: false }),
   'toggle-sponsored'(button) {
@@ -917,7 +909,6 @@ const ACTIONS = {
     next.src = src;
     if (next.decode) next.decode().then(show, show); else show(); // the photo before it stays until this one can be drawn
   },
-  'edit-product': (button, id) => withForm(f => { const p = productById(id); if (p) f.product(p); }),
   'clear-cache': () => void clearCache().then(() => { if (route().path === '/diagnostics') withSettings(s => s.show('/diagnostics')); toast('Cached Amazon data cleared.'); }),
   'add-cart'(button, id) {
     const entry = state.cart.find(c => c.id === id);
@@ -931,8 +922,6 @@ const ACTIONS = {
     if (isNew) savedChanged(id);
     if (!storageProblem) toast('Added to your cart.');
   },
-  'new-list': button => withForm(f => f.list(null, button.dataset.product || '')),
-  'rename-list': (button, id) => withForm(f => { const l = state.lists.find(x => x.id === id); if (l) f.list(l); }),
   'toggle-list'(button, id) {
     const list = state.lists.find(l => l.id === button.dataset.list);
     if (!list) return;
@@ -941,12 +930,12 @@ const ACTIONS = {
     list.items = on ? [...list.items, id] : list.items.filter(x => x !== id);
     button.setAttribute('aria-pressed', String(on));
     persist();
-    if (isNew) savedChanged(id); else if (leftRoute().path !== '/search') renderSaved();
+    if (isNew) savedChanged(id); else renderSaved();
   },
-  'delete-list': (button, id) => withForm(f => f.removal('list', id)),
-  'confirm-delete-list': (button, id) => withForm(f => f.removeList(id)),
-  'delete-product': (button, id) => withForm(f => f.removal('product', id)),
-  'confirm-delete-product': (button, id) => withForm(f => f.removeProduct(id)),
+  'remove-saved'(button, id, event) {
+    const list = currentList()?.id;
+    if (event.detail < 2) void loadForms().then(f => f?.removeSaved(id, list)); // the second click of a double-click lands on the next row
+  },
   quantity: (button, id) => setQuantity(id, inCart(id) + Number(button.dataset.delta)),
   'transfer-amazon'() { if (bridgeState === 'no') showSetup(); else void transferToAmazon(); },
 };
@@ -984,7 +973,8 @@ document.addEventListener('click', event => {
   }
   if (action === 'skip') event.preventDefault();
   if (action.startsWith('data:')) void withData(d => d.act(action));
-  else ACTIONS[action]?.(button, id);
+  else if (/^import$|^(new|rename|edit|(confirm-)?delete)-(list|product)$/.test(action)) withForm(f => f.act(action, id, button)); // forms.js
+  else ACTIONS[action]?.(button, id, event);
 });
 // On a wide screen, choosing the product already in the middle changes nothing (and adds no step to Back).
 rows.addEventListener('click', event => {

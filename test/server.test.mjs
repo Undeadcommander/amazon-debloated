@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createAppServer } from '../server.mjs';
 import { packageExtension } from '../scripts/package-extension.mjs';
 import { once } from 'node:events';
-import { request } from 'node:http';
+import { gzipSync } from 'node:zlib';
 
 test('server serves the app, compression, conditional requests, and safe paths', async t => {
   // The ZIP is a build artifact (gitignored); build it so a clean checkout serves it too.
@@ -33,13 +33,7 @@ test('server serves the app, compression, conditional requests, and safe paths',
   assert.equal((await fetch(base + '/bare-cart-helper.zip')).headers.get('content-type'), 'application/zip');
   for (const path of ['/_headers', '/_routes.json', '/.env', '/package.json', '/server.mjs', '/..%2fpackage.json', '/missing']) assert.equal((await fetch(base + path)).status, 404);
   assert.equal((await fetch(base, { method: 'POST' })).status, 405);
-  const compressed = await new Promise(resolve => {
-    request(`${base}/app.js`, { headers: { 'Accept-Encoding': 'gzip' } }, res => {
-      let size = 0;
-      res.on('data', chunk => size += chunk.length);
-      res.on('end', () => resolve(size));
-    }).end();
-  });
+  const compressed = gzipSync((await (await fetch(`${base}/app.js`)).text()).replaceAll('\r\n', '\n')).length; // as deployed: a Windows checkout's line endings don't count
   const font = await fetch(`${base}/fonts/schibsted-grotesk.woff2`);
   assert.equal(font.headers.get('content-type'), 'font/woff2');
   assert.ok(Number((await font.arrayBuffer()).byteLength) < 50000, 'the one font file stays small');

@@ -325,3 +325,9 @@ export function createCache(max, ttl, now = () => Date.now()) {
     get size() { return map.size; },
   };
 }
+
+/** An "About this item" line that opens with its own heading ("QUIET MOTOR: …"): [, heading, rest], else null. */
+export const splitBullet = text => /^\s*[【[]?([^:：】\]–—]{3,60}?)\s*(?:[】\]]\s*[:：–—-]?|[:：]|\s[–—-]\s)\s*(\S.*)$/s.exec(text);
+
+/** A saved product with Amazon's latest price, photo and brand. Its name stays, unless it never had one. */
+export const freshen = (mine, product) => ({ ...mine, price: product.price ?? mine.price, image: product.images[0] ?? mine.image, brand: product.brand ?? mine.brand, title: mine.title === `Amazon product ${mine.id}` ? snapshot(product).title : mine.title });

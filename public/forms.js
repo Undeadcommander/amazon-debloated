@@ -1,7 +1,8 @@
 // The product form ("Add product", "Edit details") and the list name form ("New list", "Rename"), and
 // the questions before a product or list is removed. Loaded on first use,
 // so they stay out of app.js's size budget.
-import { MAX_PRODUCTS, emptyState, parseAsin, snapshot } from './core.js';
+import { MAX_ITEMS, MAX_PRODUCTS, emptyState, parseAsin, snapshot } from './core.js';
+import { keepPhotos } from './motion.js';
 
 /** `app` is the main script's state and helpers. `app.state` is live. */
 export function createForms(app) {
@@ -44,8 +45,67 @@ export function createForms(app) {
     state.cart = state.cart.filter(c => c.id !== id);
     state.lists.forEach(l => l.items = l.items.filter(item => item !== id));
     app.persist(); app.dialog.close();
-    app.removed();
+    removed();
     app.toast('Product removed.');
+  }
+  /** After the open product was removed from the saved ones. */
+  function removed() {
+    if (!app.isList(app.route().path) && !app.leftHash.startsWith('#/search')) app.location.hash = app.leftHash;
+    else { app.render(); app.mid.focus({ preventScroll: true }); }
+  }
+
+  let last = null; // the removals the Undo on screen brings back: { entries, undo }
+  const bins = () => [...app.rows.querySelectorAll('[data-action="remove-saved"]')];
+  const binOf = id => bins().find(b => b.dataset.id === id);
+  /** The bin on a saved row: out of the list `listId`, or without one out of everything. No question first, but an Undo. */
+  function removeSaved(id, listId) {
+    const { state } = app, list = state.lists.find(l => l.id === listId), product = app.savedProduct(id);
+    if (!product || (listId && !list?.items.includes(id))) return;
+    const places = (list ? [list] : state.lists).map(l => [l.id, l.items.indexOf(id)]).filter(([, i]) => i >= 0);
+    const cartAt = list ? -1 : state.cart.findIndex(c => c.id === id), line = state.cart[cartAt];
+    const entry = { id, product, places, cartAt, line, at: list ? -1 : state.products.indexOf(product) };
+    const entries = [...last && app.undo === last.undo ? last.entries : [], entry]; // several in a row share one Undo
+    if (list) list.items = list.items.filter(item => item !== id);
+    else {
+      state.products = state.products.filter(p => p !== product);
+      state.cart = state.cart.filter(c => c.id !== id);
+      state.lists.forEach(l => l.items = l.items.filter(item => item !== id));
+    }
+    const here = bins().findIndex(b => b.dataset.id === id);
+    app.persist();
+    app.renderSaved(binOf(id)?.closest('.product'));
+    const rest = bins(), next = rest[here] ?? rest[here - 1];
+    if (here >= 0) (next ?? app.left).focus({ preventScroll: true });
+    if (list || app.route().path.toUpperCase() !== `/PRODUCT/${id}`) app.renderMid();
+    else if (next) app.location.hash = `/product/${next.dataset.id}`; // its own page has nothing left to show
+    else removed();
+    last = { entries, undo: () => restore(entries) };
+    const text = entries.length > 1 ? `Removed ${entries.length} products.` : `Removed from ${list ? list.name : line ? 'saved and your cart' : 'saved'}.`;
+    app.toast(app.storageProblem ? `${text} Device storage is unavailable, so this lasts only for this session.` : text, last.undo);
+  }
+  /** Puts removed products back where they were, the last one first. The state may have been replaced meanwhile, by sync. */
+  function restore(entries) {
+    const { state } = app;
+    let problem = '';
+    for (const { id, product, places, cartAt, line, at } of [...entries].reverse()) {
+      if (!app.savedProduct(id)) {
+        if (at < 0) { problem = 'That product is no longer saved.'; continue; }
+        if (state.products.length >= MAX_PRODUCTS) { problem = 'Couldn’t undo: this device already has 1,000 products.'; continue; }
+        state.products.splice(at, 0, product);
+      }
+      if (line && !state.cart.some(c => c.id === id)) {
+        if (state.cart.length < MAX_ITEMS) state.cart.splice(cartAt, 0, line); else problem = 'Saved again, but your cart is full.';
+      }
+      for (const [listId, i] of places) {
+        const items = state.lists.find(l => l.id === listId)?.items;
+        if (items && !items.includes(id)) items.splice(i, 0, id);
+      }
+    }
+    app.persist();
+    keepPhotos(app.rows, app.renderSaved);
+    app.renderMid();
+    binOf(entries.at(-1).id)?.focus({ preventScroll: true });
+    if (problem) app.toast(problem);
   }
   function removeList(id) {
     const { state } = app;
@@ -76,5 +136,16 @@ export function createForms(app) {
     } catch (error) { form.querySelector('#form-error').textContent = error.message; }
   }
 
-  return { product, list, removal, removeProduct, removeList, submit };
+  /** Buttons, by their data-action. A name added here also needs a match in app.js's click listener. */
+  const ACTIONS = {
+    import: () => product(),
+    'edit-product'(id) { const p = app.savedProduct(id); if (p) product(p); },
+    'new-list': (id, button) => list(null, button.dataset.product),
+    'rename-list'(id) { const l = app.state.lists.find(x => x.id === id); if (l) list(l); },
+    'delete-list': id => removal('list', id),
+    'confirm-delete-list': removeList,
+    'delete-product': id => removal('product', id),
+    'confirm-delete-product': removeProduct,
+  };
+  return { act: (action, id, button) => ACTIONS[action]?.(id, button), removeSaved, submit };
 }

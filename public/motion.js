@@ -63,7 +63,7 @@ export function keepPhotos(root, draw) {
   draw();
   for (const img of root.querySelectorAll('img')) {
     const had = photos.get(key(img));
-    if (!had) continue;
+    if (!had || had === img) continue;
     photos.delete(key(img));
     had.alt = img.alt;
     img.replaceWith(had);
