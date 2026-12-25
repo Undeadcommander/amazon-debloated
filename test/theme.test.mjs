@@ -45,7 +45,7 @@ test('defaults to system appearance and follows live system changes', t => {
 });
 
 test('every explicit theme persists, restores before page rendering, and preserves cart data', t => {
-  for (const theme of ['light', 'dark', 'sand', 'ocean']) {
+  for (const theme of ['light', 'dark', 'sand', 'black']) {
     const app = boot(t);
     app.choose(theme);
     assert.equal(app.theme(), theme);
@@ -62,14 +62,20 @@ test('every explicit theme persists, restores before page rendering, and preserv
 
 test('theme storage events sync other tabs and clearing preferences restores system appearance', t => {
   const app = boot(t, { saved: 'sand', dark: true });
-  app.w.dispatchEvent(new app.w.StorageEvent('storage', { key, newValue: 'ocean' }));
-  assert.equal(app.theme(), 'ocean');
-  assert.equal(app.chosen(), 'ocean');
+  app.w.dispatchEvent(new app.w.StorageEvent('storage', { key, newValue: 'black' }));
+  assert.equal(app.theme(), 'black');
+  assert.equal(app.chosen(), 'black');
   app.w.dispatchEvent(new app.w.StorageEvent('storage', { key: 'unrelated', newValue: 'light' }));
-  assert.equal(app.theme(), 'ocean');
+  assert.equal(app.theme(), 'black');
   app.w.dispatchEvent(new app.w.StorageEvent('storage', { key: null, newValue: null }));
   assert.equal(app.theme(), 'dark');
   assert.equal(app.chosen(), 'system');
+});
+
+test('a saved Ocean choice, from before Black replaced it, opens as Black', t => {
+  const app = boot(t, { saved: 'ocean' });
+  assert.equal(app.initialTheme, 'black');
+  assert.equal(app.chosen(), 'black');
 });
 
 test('invalid saved values and unavailable storage leave theme controls usable', t => {
@@ -80,8 +86,8 @@ test('invalid saved values and unavailable storage leave theme controls usable',
   }
   const app = boot(t, { unavailableStorage: true });
   assert.equal(app.theme(), 'light');
-  assert.doesNotThrow(() => app.choose('ocean'));
-  assert.equal(app.theme(), 'ocean');
+  assert.doesNotThrow(() => app.choose('black'));
+  assert.equal(app.theme(), 'black');
 });
 
 test('image preconnect runs only when Amazon photos may show, never on the privacy page', t => {

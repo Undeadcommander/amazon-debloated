@@ -97,7 +97,7 @@ A push to `main` does not do these:
 | `public/variants.js` | Option tiles on a product with hover previews (loaded with a product's options) |
 | `public/bridge.js` | Page-side client for the Bare Bridge protocol |
 | `public/core.js` | Validation, state normalization, and cart logic |
-| `public/styles.css`, `public/theme.js` | Responsive UI and System/Light/Dark/Sand/Ocean themes |
+| `public/styles.css`, `public/theme.js` | Responsive UI and System/Light/Dark/Sand/Black themes |
 | `public/fonts/` | Schibsted Grotesk (variable, Latin) and its license (SIL OFL 1.1) |
 | `public/_headers` | Edge security headers (Cloudflare Pages) |
 | `extension/` | Bare Bridge (MV3: Chrome, Edge, Brave, Firefox) |

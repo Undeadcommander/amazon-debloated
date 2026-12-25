@@ -1108,7 +1108,7 @@ test('delete all requires confirmation, clears every item, and stays empty after
   };
   const app = await boot(original); t.after(() => app.dom.window.close());
   const { w, q, click, fill, submit, navigate, stored } = app;
-  w.localStorage.setItem('bare-theme-v1', 'ocean');
+  w.localStorage.setItem('bare-theme-v1', 'black');
   fill('#search', 'desk lamp');
   await navigate('/settings');
   await app.until(() => q('[data-action="data:delete-all"]'), 'settings');
@@ -1124,7 +1124,7 @@ test('delete all requires confirmation, clears every item, and stays empty after
   assert.deepEqual(stored().products, []);
   assert.deepEqual(stored().cart, []);
   assert.deepEqual(stored().lists, [{ id: 'desk', name: 'Desk setup', items: [] }]);
-  assert.equal(w.localStorage.getItem('bare-theme-v1'), 'ocean');
+  assert.equal(w.localStorage.getItem('bare-theme-v1'), 'black');
   assert.equal(q('#cart-count').textContent, '0');
   assert.equal(app.cards().length, 0);
   assert.equal(q('#search').value, '');

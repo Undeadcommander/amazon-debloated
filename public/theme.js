@@ -1,7 +1,8 @@
 (() => {
   const key = 'bare-theme-v1';
-  const colors = { light: '#dfe4d8', dark: '#0f1412', sand: '#e9d9b8', ocean: '#c5dde6' }; // --bg in styles.css
-  const normalize = value => value === 'system' || Object.hasOwn(colors, value) ? value : 'system';
+  const colors = { light: '#dfe4d8', dark: '#0f1412', sand: '#e9d9b8', black: '#050505' }; // --bg in styles.css
+  // Ocean was replaced by Black, so a saved Ocean choice opens as Black.
+  const normalize = value => value === 'ocean' ? 'black' : value === 'system' || Object.hasOwn(colors, value) ? value : 'system';
   const media = window.matchMedia?.('(prefers-color-scheme: dark)');
   let preference = 'system';
   try { preference = normalize(localStorage.getItem(key)); } catch { /* Use system appearance when storage is unavailable. */ }

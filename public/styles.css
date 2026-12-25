@@ -22,10 +22,11 @@
   --accent: #9a4120; --accent2: #7d3216; --danger: #93341b; --shade: #42342533;
   --tray: #4a3423; --trayin: #624834; --tink: #fdf4e3; --tmut: #d9c4a5; --tacc: #ffb27a; --tacc2: #ffc79d; --tonacc: #2e1a0b;
 }
-:root[data-theme="ocean"] {
-  --bg: #c5dde6; --paper: #fbfeff; --ink: #153745; --ink2: #2c5668; --muted: #48646f; --line: #dbe9ef; --line2: #a3c1cd; --soft: #e9f3f7;
-  --accent: #08627a; --accent2: #064c5f; --danger: #a43e37; --shade: #193b4a33;
-  --tray: #0c4254; --trayin: #1a586c; --tink: #eefaff; --tmut: #a9d0de; --tacc: #8fe0f5; --tacc2: #b5ecfa; --tonacc: #04252f;
+:root[data-theme="black"] {
+  color-scheme: dark;
+  --bg: #050505; --paper: #151515; --ink: #f2f2f2; --ink2: #d2d2d2; --muted: #a8a8a8; --line: #2b2b2b; --line2: #505050; --soft: #242424;
+  --accent: #ff8a50; --accent2: #ffa878; --onacc: #211006; --danger: #ffaa9c; --shade: #000c;
+  --tray: #212121; --trayin: #333; --tink: #f2f2f2; --tmut: #b8b8b8; --tacc: #ff8a50; --tacc2: #ffa878; --tonacc: #211006;
 }
 
 /* ---- Base ---- */
@@ -221,7 +222,7 @@ svg.thumb { width: 62%; height: 62%; fill: none; }
 .thumb-btn { flex: 0 0 56px; aspect-ratio: 1; padding: 3px; overflow: hidden; border-radius: 10px; background: var(--photo); box-shadow: inset 0 0 0 1px var(--line); }
 .thumb-btn .thumb { border-radius: 7px; }
 .thumb-btn[aria-pressed="true"] { box-shadow: inset 0 0 0 2.5px var(--ink); }
-:root[data-theme="dark"] .thumb-btn[aria-pressed="true"], :root[data-theme="dark"] .variant-tile.photo[aria-current="true"] { box-shadow: inset 0 0 0 2.5px var(--accent); }
+:root:is([data-theme="dark"], [data-theme="black"]) .thumb-btn[aria-pressed="true"], :root:is([data-theme="dark"], [data-theme="black"]) .variant-tile.photo[aria-current="true"] { box-shadow: inset 0 0 0 2.5px var(--accent); }
 .detail-info { display: flex; flex-direction: column; align-items: stretch; gap: 14px; }
 .product-brand { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin-bottom: -8px; color: var(--muted); font-weight: 600; }
 .badge { padding: 2px 8px; border-radius: 6px; background: var(--soft); color: var(--ink); font-size: 12px; }
@@ -339,7 +340,7 @@ svg.thumb { width: 62%; height: 62%; fill: none; }
 .swatch.system span { border-color: #dfe4d8 #1c2421 #1c2421 #dfe4d8; }
 .swatch.dark { --c1: #1c2421; --c2: #f29c76; }
 .swatch.sand { --c1: #e9d9b8; --c2: #9a4120; }
-.swatch.ocean { --c1: #c5dde6; --c2: #08627a; }
+.swatch.black { --c1: #050505; --c2: #ff8a50; }
 .sheet { position: fixed; min-width: 236px; max-width: calc(100vw - 24px); }
 .pop-lists { max-width: 300px; }
 .pop-lists .menu-item span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
