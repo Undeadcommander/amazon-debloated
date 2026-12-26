@@ -112,7 +112,7 @@ export function createPreloader({ fetchProduct, productCache, store, inflight, p
     }
     if (result === 'ok' || !job.urgent) settled.add(job.asin); // a failed result is not asked for again in the background
     if (result === 'ok') warmPhoto(job.asin);
-    schedule(urgent.length ? 0 : gapMs);
+    schedule(urgent.length || search()?.waits?.() ? 0 : gapMs);
   }
 
   // ---- Photos: the product page's main photo: its own once loaded, before that the tile's or card's ----

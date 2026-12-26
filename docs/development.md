@@ -28,7 +28,7 @@ Bare keeps the pages it has fetched in IndexedDB (up to 300 entries): under 10 m
 
 ## Instant search
 
-Off by default; the switch in Your data sets `bare-instant-v1` on this device. With it on, a 400 ms pause while typing three or more letters loads that search before Enter (`public/search.js`), as a low-priority request: one at a time, at most ten a minute, none for five minutes after Amazon asks for a check or a sign-in. It uses the person's Amazon session, so Amazon can see searches that were typed but never sent. Keep it off by default, and keep the switch and `privacy.html` saying so.
+Off by default; the switch in Your data sets `bare-instant-v1` on this device. With it on, a 400 ms pause while typing three or more letters loads that search before Enter (`public/search.js`), and so does resting 150 ms on a suggestion (pointer or arrow keys), as a low-priority request: one at a time, at most ten a minute, none for five minutes after Amazon asks for a check or a sign-in. It uses the person's Amazon session, so Amazon can see searches that were typed or pointed at but never sent. Background product preloads pause while someone types (four seconds after the last key), because they share the extension's one low-priority slot. Keep it off by default, and keep the switch and `privacy.html` saying so.
 
 ## Sync
 

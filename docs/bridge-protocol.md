@@ -63,7 +63,7 @@ shown with fresh data and `hasNext`, and warms the first 8 card photos of that p
 flight. A preload that fails with `busy` is tried again, up to three times, while the person is still on the page before it: as soon
 as the product preload holding the slot finishes (it goes before any other product preload, hovered ones included), or after
 1.2 s otherwise. Product preloads hold off while it is in flight. With Instant search on (off by default), what is typed in the search box is
-preloaded the same way after a pause. No kind runs when `navigator.connection.saveData` is set or when the bridge is not available.
+preloaded the same way after a pause, as is a suggestion someone rests on, and background product preloads hold off while they type. No kind runs when `navigator.connection.saveData` is set or when the bridge is not available.
 
 ## DTOs
 

@@ -14,7 +14,7 @@ const dollars = value => `$${Number.isInteger(value) ? value : value.toFixed(2)}
 const priceLabel = ({ min, max }) => min != null && max != null ? `${dollars(min)} – ${dollars(max)}` : min != null ? `${dollars(min)} & above` : `Up to ${dollars(max)}`;
 
 /** `app` is the main script's helpers and search state. */
-export function createSearchExtras(app, shown = null, { pauseMs = 400, perMinute = 10, stopMs = 5 * 60000 } = {}) {
+export function createSearchExtras(app, shown = null, { pauseMs = 400, pickMs = 150, holdMs = 4000, perMinute = 10, stopMs = 5 * 60000 } = {}) {
   const { esc, icon, box, message, searchKey } = app;
   const win = app.win || globalThis; // tests pass a jsdom window
 
@@ -174,13 +174,15 @@ export function createSearchExtras(app, shown = null, { pauseMs = 400, perMinute
   // Amazon sees these searches with the person's own session although they never pressed Enter: hence off by default, and
   // the switch in data.js and privacy.html say so. One at a time (Bare Bridge's low-priority slot), at most `perMinute`.
   const field = win.document.querySelector('#search');
-  let typedKey = '', typedTimer, asked = [], stoppedUntil = 0, loading = false, waiting = false;
-  /** What is typed right now, as Enter would search for it, or null when it shouldn't load early. */
+  let typedKey = '', typedTimer, asked = [], stoppedUntil = 0, loading = false, waiting = false, holdUntil = 0, pointed = null;
+  const instant = () => {
+    try { return win.localStorage.getItem(INSTANT_KEY) === 'on' && win.document.activeElement === field && Date.now() >= stoppedUntil; } catch { return false; /* no storage: off */ }
+  };
+  /** What would be searched for right now: the suggestion pointed at or chosen with the arrow keys, else what is typed. Null when it shouldn't load early. */
   function typed() {
-    const q = field.value.trim().slice(0, 200);
-    let on = false;
-    try { on = win.localStorage.getItem(INSTANT_KEY) === 'on'; } catch { /* no storage: off */ }
-    return on && q.length >= 3 && win.document.activeElement === field && Date.now() >= stoppedUntil ? { q, page: 1, sort: '', rh: '' } : null;
+    const option = pointed?.isConnected ? pointed : win.document.getElementById(field.getAttribute('aria-activedescendant') ?? '');
+    const q = (option?.textContent ?? field.value).trim().slice(0, 200);
+    return instant() && q.length >= 3 ? { q, page: 1, sort: '', rh: '' } : null;
   }
   async function early() {
     waiting = false;
@@ -194,13 +196,25 @@ export function createSearchExtras(app, shown = null, { pauseMs = 400, perMinute
     if (waiting) void early();
     else if (result) void nextTurn(); // a next-page preload that found the slot taken
   }
-  const soon = () => { win.clearTimeout(typedTimer); waiting = false; typedTimer = win.setTimeout(early, pauseMs); };
-  field?.addEventListener('input', soon);
-  win.addEventListener('hashchange', () => { win.clearTimeout(typedTimer); waiting = false; typedKey = ''; });
-  if (field?.value) soon(); // this module loads as typing starts
+  const soon = ms => { win.clearTimeout(typedTimer); waiting = false; typedTimer = win.setTimeout(early, ms); };
+  // While someone is typing, background product preloads leave the slot free, so the early search needn't wait for one.
+  const hold = () => { holdUntil = Date.now() + holdMs; };
+  const onInput = () => { pointed = null; hold(); soon(pauseMs); };
+  field?.addEventListener('focus', hold);
+  field?.addEventListener('input', onInput);
+  // After app.js has moved the highlight. The pointer has to move: a list opening under a resting one is not interest.
+  field?.addEventListener('keydown', event => { if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { pointed = null; hold(); soon(pickMs); } });
+  win.document.addEventListener('pointermove', event => {
+    const option = event.target.closest?.('#suggest-list [role="option"]') ?? null;
+    if (option === pointed) return;
+    pointed = option;
+    if (option) { hold(); soon(pickMs); }
+  }, { passive: true });
+  win.addEventListener('hashchange', () => { win.clearTimeout(typedTimer); waiting = false; typedKey = ''; pointed = null; holdUntil = 0; });
+  if (field?.value) onInput(); // this module loads as typing starts
 
   const extras = { applied, count, sections, choice, panel, redraw, chips, notice, nothing, preloadNext, pending: params => preloading.get(searchKey(params)),
-    busy: () => preloading.size > 0, nextTurn }; // a next-page preload goes before product preloads (see preload.js)
+    busy: () => preloading.size > 0 || (Date.now() < holdUntil && instant()), waits: () => retrying.size > 0, nextTurn }; // a next-page preload goes before product preloads (see preload.js)
 
   // Results painted before this module loaded: defer one microtask so `extras` is assigned in app.js before repainting,
   // unless the route moved, a failed refresh put an error above them, or newer results already replaced them.

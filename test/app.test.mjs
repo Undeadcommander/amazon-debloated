@@ -3483,13 +3483,45 @@ test('early searches answered from the cache do not count toward the limit', asy
   assert.deepEqual(sent(), ['lamp three']);
 });
 
+test('a suggestion rested on, by arrow key or pointer, loads early; one that opens under a still pointer does not', async t => {
+  const app = await boot(null, { before: instantOn, bridge: { search: async ({ q }) => results([item(1)], { q }), suggest: async ({ q }) => ({ q, suggestions: [`${q} led`, `${q} shade`] }) } });
+  t.after(() => app.dom.window.close());
+  await app.settle();
+  typeSearch(app, 'lamp');
+  await app.until(() => app.q('#suggest-1') && searches(app).length === 1, 'suggestions and the typed search');
+  app.q('#suggest-1').dispatchEvent(new app.w.Event('pointerover', { bubbles: true }));
+  await wait(250);
+  assert.deepEqual(searches(app).map(s => s.q), ['lamp']);
+  app.q('#search').dispatchEvent(new app.w.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
+  await app.until(() => searches(app).length === 2, 'the highlighted suggestion');
+  app.q('#suggest-1').dispatchEvent(new app.w.Event('pointermove', { bubbles: true }));
+  await app.until(() => searches(app).length === 3, 'the suggestion pointed at');
+  assert.deepEqual(searches(app).map(s => [s.q, s.priority]), [['lamp', 'low'], ['lamp led', 'low'], ['lamp shade', 'low']]);
+  await wait(30);
+  app.click('#suggest-1');
+  await app.until(() => app.cards().length === 1, 'results');
+  assert.equal(searches(app).length, 3, 'choosing it asks nothing more');
+});
+
+test('background product preloads leave the slot free while someone types, and only then', async t => {
+  const { app, extras } = await instantAlone(t, { pauseMs: 5000, holdMs: 60 });
+  assert.equal(extras.busy(), false);
+  typeSearch(app, 'desk');
+  assert.equal(extras.busy(), true);
+  await wait(90);
+  assert.equal(extras.busy(), false, 'typing ended');
+  app.w.localStorage.removeItem(core.INSTANT_KEY);
+  typeSearch(app, 'desk l');
+  assert.equal(extras.busy(), false, 'Instant search is off');
+});
+
 test('the Instant search switch says what Amazon sees, and is remembered on this device', async t => {
   const app = await boot(null); t.after(() => app.dom.window.close());
   await app.navigate('/settings');
   await app.until(() => app.q('[data-action="data:instant"]'), 'the switch');
   const on = () => app.q('[data-action="data:instant"]').getAttribute('aria-checked');
   assert.equal(on(), 'false');
-  assert.match(app.q('#instant-note').textContent, /typed but never sent, linked to your Amazon session/);
+  assert.match(app.q('#instant-note').textContent, /typed or pointed at but never sent, linked to your Amazon session/);
   app.click('[data-action="data:instant"]');
   assert.equal(on(), 'true');
   assert.equal(app.w.localStorage.getItem(core.INSTANT_KEY), 'on');
