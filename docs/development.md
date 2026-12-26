@@ -26,6 +26,10 @@ The message contract between the app and the extension is documented in [bridge-
 
 Bare keeps the pages it has fetched in IndexedDB (up to 300 entries): under 10 minutes old is used as is, up to 7 days old is shown immediately and refreshed in the background, and older is dropped. It preloads product pages one at a time: on hover, press, touch or focus first, then up to 12 options of the open product, then every search result in the background, those on screen first (never on Save-Data, not in the background on 3G or slower, and paused while Amazon asks for a check or the settings window is open). `#/diagnostics` shows the bridge status, the last 20 requests (no queries or product numbers), and a **Clear cached Amazon data** button.
 
+## Instant search
+
+Off by default; the switch in Your data sets `bare-instant-v1` on this device. With it on, a 400 ms pause while typing three or more letters loads that search before Enter (`public/search.js`), as a low-priority request: one at a time, at most ten a minute, none for five minutes after Amazon asks for a check or a sign-in. It uses the person's Amazon session, so Amazon can see searches that were typed but never sent. Keep it off by default, and keep the switch and `privacy.html` saying so.
+
 ## Sync
 
 Sync is off by default and end-to-end encrypted. Bare asks Google for the `openid` and `profile` scopes: `openid` to know which account is yours (rows in Cloudflare D1 are keyed by an HMAC of your Google account ID), and `profile` only for the picture in the header's account button. The server ignores the name, never asks for the email, and stores neither name nor picture: the picture link reaches the page in the URL fragment, is kept only if it matches a one-time `__Host-bare_signin` cookie from the callback (so a crafted link can't set it), stays in that browser until sign-out, and is loaded straight from Google with no referrer (`public/account.js`).
@@ -64,9 +68,9 @@ Tests cover the parsers (against trimmed snapshots of live Amazon pages), the ex
 
 ## Deploy
 
-`public/` is the whole site. `npm run package:extension` builds `public/bare-cart-helper.zip` from `extension/`.
+`public/` is the whole site. `npm run package:extension` builds `public/bare-cart-helper.zip` from `extension/`, then `dist/`, what Pages serves: `public/` with its scripts and styles in `/v/<hash of their contents>/`. Browsers keep that folder for good, so a repeat visit checks only the HTML. Requests for a folder that is gone get a real 404 that is never kept, and a tab left open across a deploy already has the parts it loads on first use (they are fetched two seconds after the page loads).
 
-- **Cloudflare Pages** (https://bare-shop.pages.dev): connected to this GitHub repo; every push to `main` runs `npm ci && npm run check && npm test && npm run package:extension` and publishes `public/` (branches get preview URLs). Node is pinned by `.node-version`. `public/_headers` sets CSP (including `frame-ancestors 'none'`), `nosniff`, `no-referrer`, and related headers at the edge. The `bridge.js` content-script `matches` in `extension/manifest.json` (exact origins, no wildcards) is the extension's only allowlist of Bare origins, so preview URLs cannot drive the extension.
+- **Cloudflare Pages** (https://bare-shop.pages.dev): connected to this GitHub repo; every push to `main` runs `npm ci && npm run check && npm test && npm run package:extension` and publishes `dist/` (branches get preview URLs). Node is pinned by `.node-version`. `public/_headers` sets CSP (including `frame-ancestors 'none'`), `nosniff`, `no-referrer`, and related headers at the edge. The `bridge.js` content-script `matches` in `extension/manifest.json` (exact origins, no wildcards) is the extension's only allowlist of Bare origins, so preview URLs cannot drive the extension.
 - **GitHub Actions**: `.github/workflows/ci.yml` runs `npm run check`, `npm run package:extension`, and `npm test` on pushes to `main` and on pull requests. It does not deploy.
 
 `server.mjs` applies the same `_headers` rules locally.
@@ -101,6 +105,7 @@ A push to `main` does not do these:
 | `public/fonts/` | Schibsted Grotesk (variable, Latin) and its license (SIL OFL 1.1) |
 | `public/_headers` | Edge security headers (Cloudflare Pages) |
 | `extension/` | Bare Bridge (MV3: Chrome, Edge, Brave, Firefox) |
+| `scripts/build-site.mjs` | Builds `dist/` from `public/` with versioned scripts and styles |
 | `scripts/package-extension.mjs` | Reproducible extension ZIP and dev build |
 | `server.mjs` | Zero-dependency static server with gzip, ETags, and the `_headers` rules |
 | `server/`, `functions/`, `migrations/`, `workers/` | Optional sync API, Pages Functions, D1 schema, rate-limit Worker |

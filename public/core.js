@@ -1,4 +1,5 @@
 export const STORAGE_KEY = 'bare-shopping-v1';
+export const INSTANT_KEY = 'bare-instant-v1'; // 'on' when the person chose Instant search (Your data)
 export const MAX_ITEMS = 50;
 export const MAX_QUANTITY = 99;
 export const MAX_PRODUCTS = 1000;

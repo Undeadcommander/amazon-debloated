@@ -1,9 +1,9 @@
-# Cloudflare Pages config for bare-shop: the static app in public/ plus the optional sync API (functions/).
+# Cloudflare Pages config for bare-shop: the static app (public/, built into dist/) plus the optional sync API (functions/).
 # Secrets (GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, SESSION_PEPPER) are set with `wrangler pages secret put`, never here;
 # for local `npm run dev:sync` they go in a gitignored .dev.vars file.
 # Sync answers only on PUBLIC_ORIGIN, so other preview URLs show the app with sync switched off.
 name = "bare-shop"
-pages_build_output_dir = "public"
+pages_build_output_dir = "dist" # public/ with versioned scripts, written by scripts/build-site.mjs
 compatibility_date = "2026-11-01"
 
 # Local development (`wrangler pages dev`): the preview database, migrated locally.

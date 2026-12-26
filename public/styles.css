@@ -155,6 +155,7 @@ svg.thumb { width: 62%; height: 62%; fill: none; }
 .rows { flex: 1; min-height: 0; padding: 6px max(0px, 6px - var(--sb, 0px)) 6px max(6px, var(--sb, 0px)); }
 .product { position: relative; display: grid; grid-template-columns: 76px minmax(0, 1fr) 44px; align-items: center; gap: 12px; padding: 8px; border-radius: 13px; transition: background-color .15s, box-shadow .2s; }
 .product:has(.product-title[aria-current]) { background: var(--soft); box-shadow: inset 0 0 0 2px var(--ink); }
+.rows > .product { content-visibility: auto; contain-intrinsic-size: auto 76px; } /* rows off screen cost no layout; 76px is a row without its padding */
 .product > .product-art { width: 76px; height: 76px; padding: 4px; }
 .product .thumb { border-radius: 7px; }
 .product-title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; font-weight: 550; line-height: 1.3; text-decoration: none; overflow-wrap: anywhere; }
@@ -441,6 +442,7 @@ dialog.win[open] { display: grid; grid-template-columns: 212px minmax(0, 1fr); }
 .counts dt { color: var(--muted); font-size: 13px; }
 .counts dd { font-size: 24px; font-weight: 750; letter-spacing: -.03em; }
 .boxy { display: grid; gap: 12px; padding: 16px; border-radius: 14px; background: var(--soft); }
+.boxy .switch { padding-inline: 0; }
 @media (hover: hover) { .boxy .button.secondary:hover:not(:disabled) { background: var(--line); } }
 .links { display: flex; flex-wrap: wrap; gap: 2px 18px; }
 .links .text-button { min-height: 28px; }
@@ -657,6 +659,7 @@ main .policy { padding: 8px 0 64px; }
   .saved-search { height: 44px; margin: 10px 10px 2px; }
   .product { grid-template-columns: 120px minmax(0, 1fr); align-items: stretch; gap: 14px; padding: 7px; }
   .product:has(.product-title[aria-current]) { background: none; box-shadow: none; }
+  .rows > .product { contain-intrinsic-size: auto 120px; }
   .product > .product-art { width: 120px; height: 120px; padding: 2px; border-radius: 12px; }
   .product .thumb { border-radius: 10px; }
   .product-text { display: flex; flex-direction: column; padding: 3px 4px 2px 0; }
@@ -669,6 +672,7 @@ main .policy { padding: 8px 0 64px; }
   .plus { position: absolute; right: 8px; bottom: 7px; }
   .plus.has { background: var(--ink) !important; }
   .drop { top: 0; right: 8px; width: 44px; height: 40px; } /* above it, level with the title's first line */
+  .drop:focus-visible { outline-offset: -3px; } /* rows clip what they contain */
   .drop .icon { width: 20px; height: 20px; }
   .product:has(.drop) .product-text { padding-right: 4px; }
   .product:has(.drop) .product-title { padding-right: 46px; }

@@ -3355,3 +3355,145 @@ test('a photo that was slow to load never replaces one shown after it, and only 
   await wait(5);
   assert.equal(src(), now);
 });
+
+/** Types into the search box the way a person does: focused, with an input event. */
+const typeSearch = (app, text) => { app.q('#search').focus(); app.fill('#search', text); };
+const searches = app => app.requests.filter(r => r.type === 'search').map(r => r.payload);
+const instantOn = w => w.localStorage.setItem(core.INSTANT_KEY, 'on');
+
+test('instant search is off by default: a pause while typing asks Amazon for suggestions only', async t => {
+  const app = await boot(null, { bridge: { search: async () => results([item(1)]), suggest: async ({ q }) => ({ q, suggestions: [] }) } });
+  t.after(() => app.dom.window.close());
+  await app.settle();
+  typeSearch(app, 'desk lamp');
+  await wait(700);
+  assert.deepEqual(searches(app), []);
+  assert.ok(app.requests.some(r => r.type === 'suggest'));
+});
+
+test('instant search loads what is typed after a pause, and Enter shows it without asking again', async t => {
+  const app = await boot(null, { before: instantOn, bridge: { search: async ({ q }) => results([item(1)], { q }), suggest: async ({ q }) => ({ q, suggestions: [] }) } });
+  t.after(() => app.dom.window.close());
+  await app.settle();
+  typeSearch(app, 'de');
+  await wait(600);
+  assert.deepEqual(searches(app), [], 'two letters are too few');
+  typeSearch(app, 'desk');
+  await wait(100);
+  typeSearch(app, 'desk lamp');
+  await app.until(() => searches(app).length === 1, 'the early search');
+  assert.deepEqual(searches(app), [{ q: 'desk lamp', page: 1, sort: '', priority: 'low' }], 'only once typing paused, in the background slot');
+  assert.equal(app.w.location.hash, '', 'nothing on screen moves before Enter');
+  await wait(30);
+  app.submit('#search-form');
+  await app.until(() => app.cards().length === 1, 'results');
+  assert.equal(searches(app).length, 1);
+});
+
+test('Enter while the early search is on its way waits for that one instead of asking twice', async t => {
+  let answer;
+  const app = await boot(null, { before: instantOn, bridge: { search: ({ q }) => new Promise(resolve => { answer = () => resolve(results([item(1)], { q })); }), suggest: async ({ q }) => ({ q, suggestions: [] }) } });
+  t.after(() => app.dom.window.close());
+  await app.settle();
+  typeSearch(app, 'desk lamp');
+  await app.until(() => answer, 'the early search');
+  app.submit('#search-form');
+  await wait(60);
+  assert.equal(searches(app).length, 1);
+  answer();
+  await app.until(() => app.cards().length === 1, 'results');
+  assert.equal(searches(app).length, 1);
+});
+
+test('instant search stops when Amazon asks for a check, and does nothing once the box is left', async t => {
+  const app = await boot(null, { before: instantOn, bridge: { search: () => Promise.reject('verify'), suggest: async ({ q }) => ({ q, suggestions: [] }) } });
+  t.after(() => app.dom.window.close());
+  await app.settle();
+  typeSearch(app, 'left behind');
+  app.q('#search').blur();
+  await wait(600);
+  assert.equal(searches(app).length, 0, 'the box was left');
+  typeSearch(app, 'desk lamp');
+  await app.until(() => searches(app).length === 1, 'the early search');
+  typeSearch(app, 'floor lamp');
+  await wait(700);
+  assert.equal(searches(app).length, 1, 'no more after a check');
+  assert.equal(app.q('#rows .status.error'), null, 'and nothing is said about it');
+});
+
+test('instant search asks at most ten times a minute', async t => {
+  const app = await boot(null); t.after(() => app.dom.window.close());
+  instantOn(app.w);
+  const asked = [];
+  searchModule.createSearchExtras({ win: app.w, searchKey: p => p.q, ready: async () => true, inflight: new Map(), searchCache: core.createCache(30, 1000), epoch: () => 0, store: { get: async () => null }, here: () => null, current: () => null,
+    fetchSearch: async p => { asked.push(p.q); return { items: [], hasNext: false }; } }, null, { pauseMs: 1 });
+  for (let i = 0; i < 14; i++) { typeSearch(app, `lamp ${i}`); await wait(8); }
+  assert.equal(asked.length, 10);
+});
+
+/** Instant search on its own, with a scripted Amazon: `answers` holds one { q, done, fail } per search sent. */
+async function instantAlone(t, options) {
+  const app = await boot(null); t.after(() => app.dom.window.close());
+  instantOn(app.w);
+  const answers = [], searchCache = core.createCache(30, 60000);
+  const extras = searchModule.createSearchExtras({ win: app.w, searchKey: p => p.q, ready: async () => true, inflight: new Map(), searchCache, epoch: () => 0, store: { get: async () => null }, here: () => null, current: () => null,
+    fetchSearch: p => new Promise((resolve, reject) => answers.push({ q: p.q, done: () => resolve({ items: [], hasNext: false }), fail: code => reject(Object.assign(new Error(code), { code })) })) }, null, { pauseMs: 5, ...options });
+  return { app, answers, extras, searchCache, sent: () => answers.map(a => a.q) };
+}
+
+test('early searches go one at a time, and only the newest text waits', async t => {
+  const { app, answers, sent } = await instantAlone(t);
+  for (const q of ['desk', 'desk l', 'desk lamp']) { typeSearch(app, q); await wait(30); }
+  assert.deepEqual(sent(), ['desk']);
+  answers[0].done();
+  await wait(30);
+  assert.deepEqual(sent(), ['desk', 'desk lamp']);
+});
+
+test('text still being typed is not sent when the search before it ends', async t => {
+  const { app, answers, sent } = await instantAlone(t, { pauseMs: 80 });
+  typeSearch(app, 'desk'); await wait(130);
+  typeSearch(app, 'desk l'); await wait(130);
+  typeSearch(app, 'desk la');
+  answers[0].done();
+  await wait(20);
+  assert.deepEqual(sent(), ['desk']);
+  await wait(130);
+  assert.deepEqual(sent(), ['desk', 'desk la']);
+});
+
+test('a busy early search is retried only while exactly that text is typed', async t => {
+  const { app, answers, extras, sent } = await instantAlone(t, { pauseMs: 80 });
+  typeSearch(app, 'desk lamp'); await wait(130);
+  answers[0].fail('busy'); await wait(10);
+  typeSearch(app, 'coffee');
+  assert.equal(extras.nextTurn(), null, 'the old text is dropped at once, so product preloads need not wait');
+  await wait(130);
+  assert.deepEqual(sent(), ['desk lamp', 'coffee']);
+  answers[1].fail('busy'); await wait(10);
+  assert.ok(extras.nextTurn());
+  await wait(10);
+  assert.deepEqual(sent(), ['desk lamp', 'coffee', 'coffee']);
+});
+
+test('early searches answered from the cache do not count toward the limit', async t => {
+  const { app, searchCache, sent } = await instantAlone(t, { perMinute: 1 });
+  for (const q of ['lamp one', 'lamp two']) { searchCache.set(q, { items: [], hasNext: false }); typeSearch(app, q); await wait(30); }
+  typeSearch(app, 'lamp three'); await wait(30);
+  assert.deepEqual(sent(), ['lamp three']);
+});
+
+test('the Instant search switch says what Amazon sees, and is remembered on this device', async t => {
+  const app = await boot(null); t.after(() => app.dom.window.close());
+  await app.navigate('/settings');
+  await app.until(() => app.q('[data-action="data:instant"]'), 'the switch');
+  const on = () => app.q('[data-action="data:instant"]').getAttribute('aria-checked');
+  assert.equal(on(), 'false');
+  assert.match(app.q('#instant-note').textContent, /typed but never sent, linked to your Amazon session/);
+  app.click('[data-action="data:instant"]');
+  assert.equal(on(), 'true');
+  assert.equal(app.w.localStorage.getItem(core.INSTANT_KEY), 'on');
+  app.click('[data-action="data:instant"]');
+  assert.equal(on(), 'false');
+  assert.equal(app.w.localStorage.getItem(core.INSTANT_KEY), null);
+});

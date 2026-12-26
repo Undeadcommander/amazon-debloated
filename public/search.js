@@ -3,16 +3,18 @@
 //   extension read them from Amazon's sidebar. Applying one asks Amazon again with its own refinement string (`rh`), so
 //   the results are the ones amazon.com would show.
 // - Preload: the next page of results loads quietly while the person looks at this one. Best effort, always silent.
-import { searchHash, priceRange, withPrice, imageUrl } from './core.js';
+// - Instant search (off unless turned on in Your data): a pause while typing loads that search the same way, before Enter.
+import { INSTANT_KEY, searchHash, priceRange, withPrice, imageUrl } from './core.js';
 
 const SHOWN_SECTIONS = 6;
 const SHOWN_OPTIONS = 8;
 const ALWAYS_OPEN = ['p_123', 'p_72', 'p_36']; // brands, customer reviews, price
+const STOP_ON = ['verify', 'signin', 'permission', 'no-bridge'];
 const dollars = value => `$${Number.isInteger(value) ? value : value.toFixed(2)}`;
 const priceLabel = ({ min, max }) => min != null && max != null ? `${dollars(min)} – ${dollars(max)}` : min != null ? `${dollars(min)} & above` : `Up to ${dollars(max)}`;
 
 /** `app` is the main script's helpers and search state. */
-export function createSearchExtras(app, shown = null) {
+export function createSearchExtras(app, shown = null, { pauseMs = 400, perMinute = 10, stopMs = 5 * 60000 } = {}) {
   const { esc, icon, box, message, searchKey } = app;
   const win = app.win || globalThis; // tests pass a jsdom window
 
@@ -128,8 +130,14 @@ export function createSearchExtras(app, shown = null) {
       const old = await app.store.get(`search:${key}`);
       if (epoch !== app.epoch()) return null; // the cache was cleared meanwhile
       if (old?.fresh) { app.searchCache.set(key, old.data, old.at); return old.data; }
+      if (key === typedKey) { // an early search about to be sent (retries count too)
+        asked = asked.filter(at => Date.now() - at < 60000);
+        if (asked.length >= perMinute) { typedKey = ''; return null; }
+        asked.push(Date.now());
+      }
       try { return await app.fetchSearch(params, true); }
       catch (error) {
+        if (STOP_ON.includes(error.code)) stoppedUntil = Date.now() + stopMs;
         // A low-priority request yields to the person's own requests: try again (up to three times) while they stay on
         // the page before. Meanwhile product preloading waits (see busy() and preload.js), so the slot frees up.
         // preload.js runs a waiting retry the moment the background slot frees up (nextTurn); this timer is the fallback.
@@ -140,25 +148,56 @@ export function createSearchExtras(app, shown = null) {
         }
         return null;
       }
-    })().finally(() => preloading.delete(key));
+    })().finally(() => { preloading.delete(key); if (waiting) void early(); });
     preloading.set(key, job);
     void job.then(result => { if (result && !saveData()) warmPhotos(result); });
     return job;
   }
-  /** Runs a waiting retry if the person is still on the page before it. Resolves to the result, or null. */
-  const retry = (key, { params, tries }) => searchKey(next(here())) === key ? preload(params, tries).then(result => result ?? null) : Promise.resolve(null);
-  /** The next-page preload's turn in the background slot, before any product preload: a promise, or null if none waits. */
+  /** Whether a waiting retry is still of use: the person is on the page before it, or has exactly this typed. */
+  const wanted = key => { const now = typed(); return searchKey(next(here())) === key || Boolean(now && searchKey(now) === key); };
+  const retry = (key, { params, tries }) => wanted(key) ? preload(params, tries).then(result => result ?? null) : Promise.resolve(null);
+  /** The next waiting search's turn in the background slot, before any product preload: a promise, or null if none waits. */
   function nextTurn() {
-    const [key, entry] = retrying.entries().next().value ?? [];
-    if (!key) return null;
-    retrying.delete(key);
-    return retry(key, entry);
+    for (const [key, entry] of retrying) {
+      retrying.delete(key);
+      if (wanted(key)) return retry(key, entry);
+    }
+    return null;
   }
   const here = () => app.here() ?? { q: '', page: 0, sort: '', rh: '' }; // the search on screen, if any
   const next = params => ({ ...params, page: params.page + 1 });
 
   /** Starts loading the page after the one shown, if Amazon has one (Bare Bridge serves pages 1–20). */
   function preloadNext(result, params) { if (result.hasNext && params.page < 20 && app.here()) preload(next(params)); } // not behind the settings window
+
+  // ---- Instant search ----
+  // Amazon sees these searches with the person's own session although they never pressed Enter: hence off by default, and
+  // the switch in data.js and privacy.html say so. One at a time (Bare Bridge's low-priority slot), at most `perMinute`.
+  const field = win.document.querySelector('#search');
+  let typedKey = '', typedTimer, asked = [], stoppedUntil = 0, loading = false, waiting = false;
+  /** What is typed right now, as Enter would search for it, or null when it shouldn't load early. */
+  function typed() {
+    const q = field.value.trim().slice(0, 200);
+    let on = false;
+    try { on = win.localStorage.getItem(INSTANT_KEY) === 'on'; } catch { /* no storage: off */ }
+    return on && q.length >= 3 && win.document.activeElement === field && Date.now() >= stoppedUntil ? { q, page: 1, sort: '', rh: '' } : null;
+  }
+  async function early() {
+    waiting = false;
+    const params = typed(), key = params && searchKey(params);
+    if (!params || key === typedKey) return;
+    if (loading || preloading.size) { waiting = true; return; } // runs again, with what is typed by then, once that one ends
+    loading = true;
+    typedKey = key;
+    const result = await preload(params).catch(() => null);
+    loading = false;
+    if (waiting) void early();
+    else if (result) void nextTurn(); // a next-page preload that found the slot taken
+  }
+  const soon = () => { win.clearTimeout(typedTimer); waiting = false; typedTimer = win.setTimeout(early, pauseMs); };
+  field?.addEventListener('input', soon);
+  win.addEventListener('hashchange', () => { win.clearTimeout(typedTimer); waiting = false; typedKey = ''; });
+  if (field?.value) soon(); // this module loads as typing starts
 
   const extras = { applied, count, sections, choice, panel, redraw, chips, notice, nothing, preloadNext, pending: params => preloading.get(searchKey(params)),
     busy: () => preloading.size > 0, nextTurn }; // a next-page preload goes before product preloads (see preload.js)

@@ -1,7 +1,7 @@
 // "Your data" (the first tab of the settings window), backup files, cart links (#/import?cart=…) and the optional sync with Google. Loaded on first
 // use, so the main script stays small. Backups and cart links never touch a server: a backup is a file the user keeps,
 // and a cart link carries the cart in the URL fragment, which browsers never send anywhere.
-import { STORAGE_KEY, MAX_ITEMS, MAX_PRODUCTS, MAX_LISTS, MAX_BACKUP_BYTES, makeBackup, readBackup, mergeStates, encodeCart, decodeCart } from './core.js';
+import { STORAGE_KEY, INSTANT_KEY, MAX_ITEMS, MAX_PRODUCTS, MAX_LISTS, MAX_BACKUP_BYTES, makeBackup, readBackup, mergeStates, encodeCart, decodeCart } from './core.js';
 import { createSyncPanel } from './sync-ui.js';
 
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
@@ -36,10 +36,17 @@ export function createDataTools(app) {
     const counts = [['Products', state.products.length], ['Lists', state.lists.length], ['Cart items', state.cart.reduce((n, item) => n + item.quantity, 0)]];
     app.put($('#window-body'), `<dl class="counts">${counts.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('')}</dl>
       <section id="sync-section" class="boxy" aria-label="Sync with Google"></section>
+      <section class="boxy"><button class="opt switch" role="switch" data-action="data:instant" aria-checked="${instant()}" aria-describedby="instant-note"><strong>Instant search</strong><i></i></button><p class="muted" id="instant-note">Pause while typing and Bare asks Amazon for that search early, so results can be ready when you press Enter. Amazon can then see searches you typed but never sent, linked to your Amazon session, and they may affect your history or recommendations there. This setting stays on this device.</p></section>
       <section><h3>Backup</h3><p class="muted">${panel.isActive() ? 'Bare keeps your items in this browser and syncs them, end-to-end encrypted, to every device where you sign in.' : 'Bare keeps your items in this browser only.'} A backup is a small file with your products, notes, lists and cart. It keeps them safe if browser data is cleared, and moves them to another browser.</p></section>
       <div class="data-tools"><button class="button secondary" data-action="data:backup-download">Download backup</button><label class="button secondary file-button">Restore from backup<input type="file" id="restore-file" class="sr-only" accept="application/json,.json"></label></div>
       ${state.products.length ? '<button class="text-button danger delete-all" data-action="data:delete-all">Delete all items</button>' : ''}`);
     panel.render(app.route().params.get('sync'));
+  }
+
+  const instant = () => { try { return win.localStorage.getItem(INSTANT_KEY) === 'on'; } catch { return false; } };
+  function toggleInstant() {
+    try { if (instant()) win.localStorage.removeItem(INSTANT_KEY); else win.localStorage.setItem(INSTANT_KEY, 'on'); } catch { app.toast(NO_STORAGE); }
+    $('[data-action="data:instant"]')?.setAttribute('aria-checked', instant());
   }
 
   function downloadBackup() {
@@ -133,6 +140,7 @@ export function createDataTools(app) {
   const actions = {
     'data:delete-all': deleteAllDialog,
     'data:confirm-delete-all': deleteAll,
+    'data:instant': toggleInstant,
     'data:backup-download': downloadBackup,
     'data:restore-merge': () => restoreBackup('merge'),
     'data:restore-replace': () => restoreBackup('replace'),

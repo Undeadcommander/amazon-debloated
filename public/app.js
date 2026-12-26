@@ -11,7 +11,7 @@ const dialog = $('#dialog'), windowEl = $('#window'), popEl = $('#pop'), menu = 
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const icon = name => `<svg class="icon" aria-hidden="true"><use href="#i-${name}"/></svg>`; // symbols: index.html
 const box = `<span class="box">${icon('check')}</span>`;
-const money = value => new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(value);
+const { format: money } = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
 const compact = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 });
 const AMAZON_HOME = 'https://www.amazon.com/';
 const CART_URL = 'https://www.amazon.com/gp/cart/view.html';
@@ -388,6 +388,7 @@ function queueSuggest(value) {
   clearTimeout(suggest.timer);
   const seq = ++suggest.seq; // the last suggestions stay until new ones arrive, so the list doesn't flicker while typing
   if (!q) return closeSuggest();
+  loadExtras();
   suggest.timer = setTimeout(async () => {
     try {
       const items = cleanSuggestions(await bridge.request('suggest', { q }, { timeout: 5000 }));
@@ -677,7 +678,7 @@ async function transferToAmazon() {
 }
 
 // ---- Parts loaded on first use ----
-const LOAD_FAILED = 'Couldn’t load this part of Bare. Check your connection and try again.';
+const LOAD_FAILED = 'Couldn’t load this part of Bare. Reload the page and try again.';
 const showSetup = () => {
   const hash = location.hash, dseq = dialogSeq;
   return import('./guide.js').then(m => { if (hash === location.hash && dseq === dialogSeq) openDialog(...m.setup(icon, navigator.userAgent)); }, () => toast(LOAD_FAILED));

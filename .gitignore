@@ -10,4 +10,5 @@ coverage/
 public/bare-cart-helper.zip
 public/version.json
 .dev/
+dist/
 .wrangler/
