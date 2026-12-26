@@ -890,6 +890,57 @@ test('a product page renders instantly from search data, then hydrates with the 
   await app.until(() => app.requests.some(r => r.type === 'product' && r.payload.asin === 'B000000003'), 'variant fetch');
 });
 
+test('an option still loading shows its name, photo, choices and tiles, never a bare number or another price', async t => {
+  let release, fails = false;
+  const gate = new Promise(resolve => { release = resolve; });
+  const app = await boot(null, { bridge: { product: async ({ asin }) => {
+    if (asin === 'B000000001') return productDto();
+    if (fails) throw new Error('unavailable');
+    await gate;
+    return productDto({ asin, title: 'Item 1 in Blue', price: 30 });
+  } } });
+  t.after(() => app.dom.window.close());
+  await app.navigate('/product/B000000001');
+  await app.until(() => app.q('.variant-tile'), 'variant tiles');
+  app.click('.variant-tile[data-value="Blue"]');
+  await app.until(() => app.q('.price.big:empty'), 'the option on its way');
+  assert.equal(app.q('h1').textContent, 'Item 1 — full title');
+  assert.equal(app.q('#gallery-main img').src, 'https://m.media-amazon.com/images/I/A1BLUEMAIN._AC_SL1000_.jpg');
+  assert.doesNotMatch(app.q('.price-row').textContent, /\$|No price/);
+  assert.equal(app.q('.bullets li'), null, 'the other option\'s details are not passed off as this one\'s');
+  assert.match(app.q('.specs').textContent, /ColorBlue.*SizeS/);
+  assert.equal(app.q('.variant-tile[aria-current="true"][data-dim="0"]').dataset.value, 'Blue');
+  // Added while loading, then left: it still gets its own name and price.
+  app.click('#detail [data-action="add-cart"]');
+  assert.equal(app.stored().products[0].image, 'A1BLUEMAIN');
+  assert.equal(app.q('h1').textContent, 'Item 1 — full title');
+  await app.navigate('/cart');
+  release();
+  await app.until(() => app.stored().products[0].title === 'Item 1 in Blue', 'the saved copy to catch up');
+  assert.equal(app.stored().products[0].price, 30);
+  // An option Amazon does not answer for keeps its family's name and tiles under the error.
+  fails = true;
+  await app.navigate('/product/B000000002');
+  await app.until(() => app.q('#detail .status.error'), 'the error');
+  assert.equal(app.q('h1').textContent, 'Item 1 in Blue');
+  assert.equal(app.qa('.variant-tile').length, 4);
+});
+
+test('clearing cached data forgets the option family, except what is still on screen', () => {
+  const { window } = new JSDOM('<main id="main"></main>');
+  const page = core.cleanProduct(productDto());
+  let onScreen = page;
+  const variants = variantsModule.createVariants({ main: window.document.getElementById('main'), esc: String, product: () => onScreen });
+  const blue = { ...core.shell({ id: 'B000000003' }), partial: true };
+  variants.html(page);
+  onScreen = null;
+  assert.equal(variants.standIn(blue).title, page.title);
+  variants.forget();
+  assert.equal(variants.standIn(blue), blue);
+  onScreen = page;
+  assert.equal(variants.standIn(blue).title, page.title);
+});
+
 test('choosing a variant tile keeps the tile order, the scroll position and the focus', async t => {
   // Amazon puts the current value first, so each variant page orders its tiles differently.
   const order = { B000000001: ['Red', 'Blue'], B000000003: ['Blue', 'Red'] };
@@ -1530,6 +1581,72 @@ test('a hover crossing something inside a product link still counts, and leaving
   hover(app, link(3), 'pointerenter'); // a card drawn or scrolled under a resting pointer: no movement, no hover
   await wait(200);
   assert.deepEqual(productRequests(app).map(r => r.payload.asin), ['B000000001'], 'no hover without movement');
+});
+
+test('opening a product preloads the options its tiles lead to, in turn from each row, so choosing one is instant', async t => {
+  const options = ['Red', 'Blue', 'Green'].flatMap((c, i) => ['S', 'M', 'L'].map((s, j) => ({ asin: `B00000001${i * 3 + j}`, values: [c, s] })));
+  const variants = { dimensions: ['Color', 'Size'], options };
+  const bridge = { product: async ({ asin }) => productDto({ asin, title: `Full ${asin}`, variants }) };
+  const app = await boot(null, { bridge, preload: quick });
+  t.after(() => app.dom.window.close());
+  await app.navigate('/product/B000000010');
+  await app.until(() => productRequests(app).length >= 5, 'the options');
+  await wait(60);
+  assert.deepEqual(productRequests(app).map(r => r.payload.asin), ['B000000010', 'B000000013', 'B000000011', 'B000000016', 'B000000012']);
+  assert.ok(productRequests(app).slice(1).every(r => r.payload.priority === 'low'));
+  app.click('.variant-tile[data-value="Blue"]');
+  await app.until(() => app.q('h1').textContent === 'Full B000000013', 'the option');
+  assert.equal(productRequests(app).filter(r => r.payload.asin === 'B000000013').length, 1);
+
+  const slow = await boot(null, { bridge, preload: quick, before: w => Object.defineProperty(w.navigator, 'connection', { value: { effectiveType: '3g' } }) });
+  t.after(() => slow.dom.window.close());
+  await slow.navigate('/product/B000000010');
+  await slow.until(() => slow.q('.variant-tile'), 'tiles');
+  await wait(100);
+  assert.equal(productRequests(slow).length, 1, 'no option preloading on 3G');
+});
+
+const family = n => ({ dimensions: ['Color'], options: Array.from({ length: n }, (_, i) => ({ asin: `B0000000${20 + i}`, values: [`C${i}`] })) });
+
+test('option preloading stops at 12 and goes before search results', async t => {
+  const app = await boot(null, { before: onDesktop, preload: quick, bridge: { search: async () => results(manyItems(2)), product: async ({ asin }) => productDto({ asin, variants: asin === 'B000000001' ? family(20) : null }) } });
+  t.after(() => app.dom.window.close());
+  await app.navigate('/search?q=lamp'); // side by side, the first result opens by itself
+  await app.until(() => productRequests(app).some(r => r.payload.asin === 'B000000002'), 'the other result, last');
+  await wait(60);
+  const asked = productRequests(app).map(r => r.payload.asin);
+  assert.equal(asked.filter(asin => asin >= 'B000000020').length, 12);
+  assert.equal(asked.at(-1), 'B000000002');
+});
+
+test('option preloading pauses behind the settings window and, on phones, once the product is left', async t => {
+  for (const [away, back] of [['/diagnostics', true], ['/cart', true], ['/', false]]) {
+    const app = await boot(null, { preload: quick, bridge: { product: async ({ asin }) => { await wait(30); return productDto({ asin, variants: family(9) }); } } });
+    t.after(() => app.dom.window.close());
+    await app.navigate('/product/B000000020');
+    await app.until(() => productRequests(app).length >= 2, 'the first option');
+    await app.navigate(away);
+    await wait(60); // one already on its way may finish
+    const count = productRequests(app).length;
+    await wait(200);
+    assert.equal(productRequests(app).length, count, `nothing more at ${away}`);
+    assert.ok(count < 9);
+    if (!back) continue;
+    await app.navigate('/product/B000000020');
+    await app.until(() => productRequests(app).length > count, 'it resumes');
+  }
+});
+
+test('small changes on the product page never cut a busy wait short', async t => {
+  const app = await boot(null, { preload: { startMs: 20, gapMs: 5, retryMs: 400 }, bridge: { product: async ({ asin, priority }) => { if (priority === 'low') throw new Error('busy'); return productDto({ asin, variants: family(4) }); } } });
+  t.after(() => app.dom.window.close());
+  await app.navigate('/product/B000000020');
+  await app.until(() => productRequests(app).length === 2, 'the first, busy, preload');
+  const at = Date.now();
+  app.q('#variant-0 strong').textContent = 'C1';
+  await wait(200);
+  if (Date.now() - at < 350) assert.equal(productRequests(app).length, 2);
+  await app.until(() => productRequests(app).length === 3, 'the retry after its wait');
 });
 
 test('results on screen preload first, and slow connections skip the background queue but keep intent', async t => {

@@ -110,7 +110,7 @@ const inCart = id => state.cart.find(c => c.id === id)?.quantity ?? 0;
 const lookup = id => {
   const mine = savedProduct(id);
   const known = viewItems.get(id) || productCache.get(id)?.value;
-  return mine || (known ? snapshot(known) : isAsin(id) ? snapshot({ id }) : null);
+  return mine || (known ? snapshot(known) : isAsin(id) ? snapshot({ ...standIn(shell({ id })), title: '' }) : null);
 };
 /** Replaces an element's content only when it is different, so open menus, focus and scrolling survive a repaint. */
 const shown = new WeakMap();
@@ -427,8 +427,9 @@ function chooseSuggestion(index) {
 }
 
 // ---- Product ----
-// Variant tiles live in variants.js, loaded with the first product that has them; until then .variants stays empty.
+// Variant tiles: variants.js, loaded with the first product that has them.
 let variants = null, variantsLoad;
+const standIn = p => variants?.standIn(p) ?? p;
 function variantsHtml(p) {
   if (!p.variants) return '';
   if (variants) return variants.html(p);
@@ -449,22 +450,22 @@ const mineLinks = id => `<p class="mine"><button class="text-button" data-action
 
 function productHtml(p, status, photo) {
   const mine = savedProduct(p.id), openUrl = amazonProductUrl(p.id);
-  const statusHtml = !status || status.sync != null || status.loading ? '' : status.setup ? setupPrompt('Photos, details and live prices need the free Bare Bridge extension. What you saved still works.') : errorBlock(status.error, openUrl, { small: true });
-  const image = p.images[photo] ?? null;
-  const note = status?.loading ? 'Getting the latest from Amazon…' : status?.sync ?? (mine && p.buyable === null && p.price != null ? 'Price when saved' : '');
+  const image = p.images[photo] ?? null, loading = status?.loading;
+  const statusHtml = !status || status.sync != null || loading ? '' : status.setup ? setupPrompt('Photos, details and live prices need the free Bare Bridge extension. What you saved still works.') : errorBlock(status.error, openUrl, { small: true });
+  const note = loading ? 'Getting the latest from Amazon…' : status?.sync ?? (mine && p.buyable === null && p.price != null ? 'Price when saved' : '');
   const facts = [...p.details, ...p.breadcrumbs.length ? [['Category', p.breadcrumbs.join(' › ')]] : [], ['ASIN', p.id]];
   const badge = viewItems.get(p.id)?.badge;
   const seller = [p.availability && `<span class="stock">${esc(p.availability.replace(/\.$/, ''))}.</span>`, p.soldBy && `Sold by ${esc(p.soldBy.replace(/\.$/, ''))}.`, p.shipsFrom && `Ships from ${esc(p.shipsFrom.replace(/\.$/, ''))}.`].filter(Boolean).join(' ');
-  return `${statusHtml}<section class="detail"><div class="gallery"><div class="${artClass(image)}" id="gallery-main">${image ? `<button class="zoom-open" aria-label="View larger photo"><img class="thumb" src="${imageUrl(image, 'detail')}" width="600" height="600" alt="${esc(p.title)}" decoding="async" referrerpolicy="no-referrer"></button>` : thumb(null)}</div>${p.images.length > 1 ? `<div class="thumbs" role="group" aria-label="Photos">${p.images.map((img, i) => `<button class="thumb-btn" data-action="gallery" data-index="${i}" aria-label="Photo ${i + 1} of ${p.images.length}" aria-pressed="${i === photo}">${thumb(img, 'thumb')}</button>`).join('')}</div>` : ''}</div>
+  return `${statusHtml}<section class="detail"><div class="gallery"><div class="${artClass(image)}" id="gallery-main">${image ? `<button class="zoom-open" aria-label="View larger photo"><img class="thumb" src="${imageUrl(image, 'detail')}" width="600" height="600" alt="${esc(p.title)}" decoding="async" referrerpolicy="no-referrer"></button>` : loading ? '' : thumb(null)}</div>${p.images.length > 1 ? `<div class="thumbs" role="group" aria-label="Photos">${p.images.map((img, i) => `<button class="thumb-btn" data-action="gallery" data-index="${i}" aria-label="Photo ${i + 1} of ${p.images.length}" aria-pressed="${i === photo}">${thumb(img, 'thumb')}</button>`).join('')}</div>` : ''}</div>
   <div class="detail-info"><button class="sq full-toggle wide-only" data-action="full" aria-label="Full screen" title="Full screen">${icon('expand')}</button>${p.brand || badge ? `<p class="product-brand">${esc(p.brand)}${badge ? `<span class="badge">${esc(badge)}</span>` : ''}</p>` : ''}<h1>${esc(p.title)}</h1>${ratingHtml(p, ' reviews')}
-  <div class="price-row"><p class="price big">${priceText(p)}</p><p class="under">${p.listPrice > p.price && p.price != null ? `<s class="list-price">${money(p.listPrice)}</s>` : ''}<span id="sync" role="status">${esc(note)}</span></p>${p.coupon ? `<span class="coupon">${esc(p.coupon)}</span>` : ''}</div>
+  <div class="price-row"><p class="price big">${loading && p.price == null ? '' : priceText(p)}</p><p class="under">${p.listPrice > p.price && p.price != null ? `<s class="list-price">${money(p.listPrice)}</s>` : ''}<span id="sync" role="status">${esc(note)}</span></p>${p.coupon ? `<span class="coupon">${esc(p.coupon)}</span>` : ''}</div>
   <div class="detail-actions">${addButton(p, 'Add to cart')}${saveButton(p)}</div>
   ${p.returns ? `<p class="note returns">${icon('warn')}<span><strong>${esc(p.returns.title)}</strong>${esc(p.returns.note)}</span></p>` : ''}
   ${variantsHtml(p)}${p.buyable === false ? '<p class="note hint">Amazon may ask you to choose an option or seller on Amazon before this can be added to a cart.</p>' : ''}
   ${mine?.note ? `<p class="note user-note"><strong>Your note</strong>${esc(mine.note)}</p>` : ''}
   <p class="seller">${seller} ${external(openUrl, 'View on Amazon', 'text-button')}</p>
   ${mine ? mineLinks(p.id) : ''}</div></section>
-  <section class="detail-more">${p.bullets.length ? block('about', 'About this item', `<ul class="bullets">${p.bullets.map(b => `<li>${bulletHtml(b)}</li>`).join('')}</ul>`) : status?.loading ? block('about', 'About this item', '<div class="bullets waiting" aria-hidden="true"><p></p><p></p><p></p><p></p></div>') : ''}
+  <section class="detail-more">${p.bullets.length ? block('about', 'About this item', `<ul class="bullets">${p.bullets.map(b => `<li>${bulletHtml(b)}</li>`).join('')}</ul>`) : loading ? block('about', 'About this item', '<div class="bullets waiting" aria-hidden="true"><p></p><p></p><p></p><p></p></div>') : ''}
   ${block('specs', 'Details', `<dl class="specs">${facts.map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl>`)}</section>`;
 }
 
@@ -493,7 +494,7 @@ async function renderProduct(asin) {
   const mine = savedProduct(asin);
   const setup = !mine && { setup: true };
   let hit = productCache.get(asin);
-  const known0 = () => hit?.value ?? { ...shell(mine || { id: asin }), partial: true };
+  const known0 = () => standIn(hit?.value ?? { ...shell(mine || { id: asin }), partial: true });
   if (!hit || hit.value.partial) {
     paintProduct(known0(), bridgeState === 'no' ? setup : { loading: true });
     const old = await store.get(`product:${asin}`);
@@ -505,8 +506,8 @@ async function renderProduct(asin) {
   if (full) paintProduct(known, hit.fresh ? null : { sync: bridgeState === 'no' ? PRICE_WARNING : 'Checking for updates…' });
   if (bridgeState === 'no' || (full && hit.fresh)) return;
   once(`p:${asin}`, () => loadProduct(asin)).then(product => {
+    refreshSaved(product); // even after moving on
     if (id !== midId) return;
-    refreshSaved(product);
     if (!full || JSON.stringify(product) !== JSON.stringify(known)) paintProduct(product, null);
     if (full) setSync('Updated just now', id, true);
   }, error => {
@@ -530,8 +531,8 @@ async function fetchProduct(asin, low = false) {
 /** A page visit reuses a prefetch that is still in flight; if the prefetch failed it asks normally. */
 async function loadProduct(asin) { return (await prefetching.get(asin)) || fetchProduct(asin); }
 
-// Preloading products lives in preload.js, loaded with the bridge.
-const preload = () => preloadLoad ??= import('./preload.js').then(m => m.createPreloader({ fetchProduct, productCache, store, inflight, prefetching, rows, shown: resultsShown, ready: () => bridgeState === 'yes', searchFirst: () => Boolean(extras?.busy()), nextTurn: () => extras?.nextTurn() ?? null }), () => preloadLoad = null);
+// Loaded with the bridge.
+const preload = () => preloadLoad ??= import('./preload.js').then(m => m.createPreloader({ fetchProduct, productCache, store, inflight, prefetching, rows, detail, shown: resultsShown, ready: () => bridgeState === 'yes', search: () => extras }), () => preloadLoad = null);
 
 function refreshSaved(product) {
   const mine = savedProduct(product.id);
@@ -715,7 +716,7 @@ function withForm(run) {
 
 async function clearCache() {
   cacheEpoch++;
-  searchCache.clear(); productCache.clear();
+  searchCache.clear(); productCache.clear(); variants?.forget();
   try { sessionStorage.removeItem(SPOT); } catch { /* no storage */ }
   await store.clear();
 }

@@ -54,7 +54,7 @@ filtered search is the one amazon.com would show. It is a string of at most 1000
 answers from its own cache or **fails fast with `busy`** instead of queueing behind or ahead of real requests.
 Omitting `priority` (or passing `'normal'`) means a normal request; other values fail with `bad-request`. The app treats any prefetch error silently
 (no UI); if the user then opens the page, it asks again normally. The app preloads product pages one at a time
-(`public/preload.js`): on hover (the pointer moving over a product link for 120 ms), press, touch or keyboard focus of a product link first, then every result of the
+(`public/preload.js`): on hover (the pointer moving over a product link for 120 ms), press, touch or keyboard focus of a product link first, then up to 12 options (variants) the open product's tiles lead to, then every result of the
 search page, those on or near the screen first, while that page is shown and the tab is visible (not on Save-Data; the background
 queue also skips 3G-or-slower connections). `busy` waits and tries again
 (backing off up to 15 s; after six in a row it rests two minutes, then resumes); `verify`, `signin`, `permission` or `no-bridge` stop preloading for at least five minutes (it picks up again on the next hover or search); other errors skip that product.

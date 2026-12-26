@@ -24,7 +24,7 @@ Bare web app (static)  ──postMessage──▶  bridge.js (content script, Ba
 
 The message contract between the app and the extension is documented in [bridge-protocol.md](bridge-protocol.md).
 
-Bare keeps the pages it has fetched in IndexedDB (up to 300 entries): under 10 minutes old is used as is, up to 7 days old is shown immediately and refreshed in the background, and older is dropped. It preloads product pages one at a time: on hover, press, touch or focus first, then every search result in the background, those on screen first (never on Save-Data, not in the background on 3G or slower, and paused while Amazon asks for a check or the settings window is open). `#/diagnostics` shows the bridge status, the last 20 requests (no queries or product numbers), and a **Clear cached Amazon data** button.
+Bare keeps the pages it has fetched in IndexedDB (up to 300 entries): under 10 minutes old is used as is, up to 7 days old is shown immediately and refreshed in the background, and older is dropped. It preloads product pages one at a time: on hover, press, touch or focus first, then up to 12 options of the open product, then every search result in the background, those on screen first (never on Save-Data, not in the background on 3G or slower, and paused while Amazon asks for a check or the settings window is open). `#/diagnostics` shows the bridge status, the last 20 requests (no queries or product numbers), and a **Clear cached Amazon data** button.
 
 ## Sync
 
@@ -92,7 +92,7 @@ A push to `main` does not do these:
 | `public/settings.js` | The settings window: Your data (`data.js`, `sync-ui.js`), How it works (`guide.js`), Privacy (read from `privacy.html`), Diagnostics (`diagnostics.js`) |
 | `public/forms.js` | Add or edit a product, name a list (loaded on first use) |
 | `public/search.js` | Search filters and next-page preload (loaded when a search starts) |
-| `public/preload.js` | Product preloading: intent (hover, touch, focus) first, then every search result in the background (loaded with the bridge) |
+| `public/preload.js` | Product preloading: intent (hover, touch, focus) first, then the open product's options, then every search result in the background (loaded with the bridge) |
 | `public/zoom.js` | Product image zoom: hover magnifier and full-screen viewer (loaded with a product's photos) |
 | `public/variants.js` | Option tiles on a product with hover previews (loaded with a product's options) |
 | `public/bridge.js` | Page-side client for the Bare Bridge protocol |

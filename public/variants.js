@@ -6,6 +6,7 @@
 //   leaving puts back the photo the gallery has selected.
 // - Long rows show the first tiles (and always the current one) with "Show all N".
 // - Tiles keep the order of the first variant page seen, so they don't move while you go from one to the next.
+// - An option whose own page is still on its way shows what its family's last loaded page tells about it (standIn).
 
 import { imageUrl } from './core.js';
 
@@ -31,6 +32,7 @@ export function createVariants({ main, esc, product }) {
   //   first order seen is kept, so tiles stay put (and under the pointer) while moving between variants.
   const opened = new Set();
   const orders = new Map();
+  let family = null; // the last loaded product with variants
   const familyOf = v => v.options.map(o => o.asin).sort().join();
   function stable(key, choices) {
     const known = orders.get(key);
@@ -47,10 +49,11 @@ export function createVariants({ main, esc, product }) {
   function html(p) {
     const v = p.variants;
     if (!v) return '';
+    if (!p.partial) family = p;
     const now = v.options.find(o => o.asin === p.id)?.values ?? [];
-    const family = familyOf(v);
+    const kin = familyOf(v);
     return `<div class="variants">${v.dimensions.map((dim, i) => {
-      const key = `${i}|${family}`;
+      const key = `${i}|${kin}`;
       const choices = stable(key, v.choices?.[i] ?? [...new Set(v.options.map(o => o.values[i]))].map(value => ({ value, image: null })));
       const photos = choices.some(c => c.image);
       const limit = SHOWN[photos ? 'photo' : 'text'];
@@ -69,6 +72,26 @@ export function createVariants({ main, esc, product }) {
       return `<div class="variant" role="group" aria-labelledby="variant-${i}"><p class="variant-label" id="variant-${i}">${esc(dim)} <strong data-shown="${esc(now[i] ?? '')}">${esc(now[i] ?? '')}</strong></p><div class="variant-tiles">${tiles}</div>${more}</div>`;
     }).join('')}</div>`;
   }
+
+  /**
+   * `p` (a saved copy, a search card, or only a number) filled in with what is known about that option before its own page arrives: the family's name, brand, category and tiles, the
+   * option's own choices, and its photo. Never a price or specs, which differ between options. A stranger stays as it is.
+   * With no photo of its own the family's stands in on the page (`p.partial`), but is never saved as the option's.
+   * Its name isn't saved either (lookup in app.js): refreshSaved adds the option's own once it arrives.
+   */
+  function standIn(p) {
+    const kin = family ?? product(); // after a cleared cache: only what is still on screen
+    const v = kin?.variants, option = v?.options.find(o => o.asin === p.id);
+    if (!option) return p;
+    const tile = v.dimensions.map((_, i) => v.choices?.[i]?.find(c => c.value === option.values[i])?.image).find(Boolean);
+    const photo = option.image || tile || (p.partial && kin.images[0]);
+    return { ...p, title: p.title === `Amazon product ${p.id}` ? kin.title : p.title, brand: p.brand || kin.brand,
+      breadcrumbs: kin.breadcrumbs, images: p.images.length || !photo ? p.images : [photo],
+      details: v.dimensions.map((dim, i) => [dim, option.values[i]]).filter(([, value]) => value), variants: v };
+  }
+
+  /** Cached data was cleared: nothing of it stays here. */
+  function forget() { family = null; opened.clear(); orders.clear(); }
 
   function more(button) {
     const v = product()?.variants;
@@ -139,5 +162,5 @@ export function createVariants({ main, esc, product }) {
     if (tileOf(event.target) && !tileOf(event.relatedTarget)) preview(null);
   });
 
-  return { html, more, arrived, placed, refocus };
+  return { html, standIn, forget, more, arrived, placed, refocus };
 }

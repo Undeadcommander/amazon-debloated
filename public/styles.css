@@ -206,6 +206,8 @@ svg.thumb { width: 62%; height: 62%; fill: none; }
 .skeleton p, .waiting p { height: 15px; border-radius: 8px; }
 .skeleton p + p, .waiting p + p { width: 70%; margin-top: 9px; }
 .skeleton p:last-child, .waiting p:last-child { width: 40%; }
+.price.big:empty { width: 3em; height: 1em; border-radius: 10px; background: var(--soft); }
+.price.big:empty, #gallery-main:empty { animation: pulse 1.1s ease-in-out infinite alternate; }
 @keyframes pulse { to { opacity: .45; } }
 
 /* ---- The product ---- */
